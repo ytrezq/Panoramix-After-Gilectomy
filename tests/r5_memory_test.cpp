@@ -379,11 +379,11 @@ TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
                     .c_str(),
                 setmems);
     CHECK_FALSE(has_op(u, Op::WHILE));
-    // kept: more iterations than kMaxUnrolledTrips, a body that does more
-    // than write, trips the induction doesn't prove a number, a value not an
-    // element of memory (a computation), elements nothing knows (memory not
-    // written before the loop: a copy the copy rewrites may make one line
-    // of, a later round)
+    // kept: a body that does more than write, trips the induction doesn't
+    // prove a number, a value not an element of memory (a computation)
+    // (r12) one line, the words read each as an address (WORDS), where the
+    // iterations are more than kMaxUnrolledTrips, or their elements nothing
+    // knows (memory not written before the loop)
     std::string nine = "{";
     for (int k = 0; k < 9; ++k) nine += "(setmem (range " + std::to_string(128 + 32 * k) + " 32) " + std::to_string(k + 1) + ") ";
     u = checked((nine + "(while (lt loop0 9) {(setmem (range (add 640 (mul 32 loop0)) 32) (mask_shl 160 0 0 (mem (range"
@@ -391,7 +391,8 @@ TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
                         " loop0 0)}) (return (mem (range 640 288)))}")
                     .c_str(),
                 setmems);
-    CHECK(has_op(u, Op::WHILE));
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK(has_op(u, Op::WORDS));
     const char* three_words = "{(setmem (range 128 32) 4369) (setmem (range 160 32) 8738) (setmem (range 192 32) 13107)";
     u = checked((std::string(three_words) +
                  " (while (lt loop0 224) {(store 160 0 (add 7 loop1) (mem (range (add 12 loop0) 20))) (log0 None)"
@@ -414,7 +415,8 @@ TEST_CASE("r5 memory: a loop of a few iterations that only writes, unrolled") {
                 " (mul 32 loop0)) 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
                 " (return (mem (range 512 64)))}",
                 setmems);
-    CHECK(has_op(u, Op::WHILE));
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK(has_op(u, Op::WORDS));
 }
 
 TEST_CASE("r5 memory: a few-iterations copy reads what the lines before its branch wrote, and what the dispatcher wrote") {
@@ -429,14 +431,16 @@ TEST_CASE("r5 memory: a few-iterations copy reads what the lines before its bran
     Value u = checked(branch, whole);
     CHECK_FALSE(has_op(u, Op::WHILE));
     CHECK_FALSE(has_op(u, Op::MEM));
-    // ... not past a line that writes memory it can't place (a call's output)
+    // ... not past a line that writes memory it can't place (a call's output):
+    // the copy of the words in memory, whatever they are (r12)
     u = checked("{(setmem (range 128 32) (storage 256 0 3)) (setmem (range 160 32) (storage 256 0 4))"
                 " (if (calldataload 4) {(stop)} {(call 1 (gas 1) caller 0 None (mem (range 0 4))) (setmem (range (mem (range 0 32)) 32) 7)"
                 " (while (lt loop0 2) {(setmem (range (add 512 (mul 32 loop0)) 32) (mask_shl 160 0 0 (mem (range (add 128"
                 " (mul 32 loop0)) 32)))) (continue loopid1 {(setvar loop0 (add 1 loop0))})} loopid1 {(setvar loop0 0)})"
                 " (return (mem (range 512 64)))})}",
                 setmems);
-    CHECK(has_op(u, Op::WHILE));
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK(has_op(u, Op::WORDS));
     // the free pointer's bumps: the elements were written at the pointer read from mem[64], and mem[64] written
     // again after them - they stay what they were only where mem[64] is known to be past them, which the dispatcher's
     // `mem[64] = 128` says (it runs before the function's lines, which don't hold it)
@@ -451,24 +455,33 @@ TEST_CASE("r5 memory: a few-iterations copy reads what the lines before its bran
     Value t = V(pointer);
     Vars vars(t);
     u = loops::loops_to_setmems(t);
-    CHECK(has_op(u, Op::WHILE));
+    CHECK_FALSE(has_op(u, Op::WHILE));
+    CHECK(has_op(u, Op::WORDS));
     loops::RewriteOptions with;
     with.entry_lines = entry;
     u = loops::loops_to_setmems(t, with);
     CHECK_FALSE(has_op(u, Op::WHILE));
+    // (r12: the copy is a line whether its words are known or not; the memory pass
+    // reads them in it, what was written before - with the dispatcher's lines)
+    simplify::SimplifyOptions all;
+    all.entry_lines = entry;
+    const Value v = simplify::simplify_trace(t, all);
+    CHECK_FALSE(has_op(v, Op::WHILE));
+    CHECK_MESSAGE(!has_op(v, Op::MEM), dump_trace(v));
     // (the same runs, the dispatcher's lines first)
     FunctionInfo fn;
     fn.entry.entry_lines = entry;
     exec::Program prog;
     exec::Machine m(prog);
-    for (int s = 0; s < 16; ++s) {
-        World w1{u64(s)}, w2{u64(s)};
-        const exec::Outcome a = m.run(w1, fn, t, true), b = m.run(w2, fn, u, true);
-        CHECK(a.status != exec::Status::Bug);
-        CHECK(a.status == b.status);
-        CHECK(a.data == b.data);
-        CHECK(w1.effects == w2.effects);
-    }
+    for (const Value made : {u, v})
+        for (int s = 0; s < 16; ++s) {
+            World w1{u64(s)}, w2{u64(s)};
+            const exec::Outcome a = m.run(w1, fn, t, true), b = m.run(w2, fn, made, true);
+            CHECK(a.status != exec::Status::Bug);
+            CHECK(a.status == b.status);
+            CHECK(a.data == b.data);
+            CHECK(w1.effects == w2.effects);
+        }
 }
 
 TEST_CASE("r5 memory: a variable every iteration sets before it reads it is dead at the loop's CONTINUE") {

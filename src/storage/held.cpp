@@ -198,7 +198,12 @@ Held::Held(std::span<const Value> traces) : first_(next_name(traces)) {}
 const Held::Tag* Held::tag_of(Value name) const noexcept {
     if (!name.is_name(NameKind::TMP) || name.name_id() < first_) return nullptr;
     const u32 i = name.name_id() - first_;
-    return i < tags_.size() ? &tags_[i] : nullptr;
+    return i < tags_.size() && !tags_[i].value.nil() ? &tags_[i] : nullptr;
+}
+
+void Held::past(u32 next) {
+    // (a name of the traces': the tag of nothing)
+    while (first_ + u32(tags_.size()) < next) tags_.emplace_back();
 }
 
 Value Held::value(Value name) const noexcept {
@@ -358,7 +363,8 @@ Value without_unread(Value t, const MemoSet<Value>& vars) {
 
 Value Held::without_unread(Value t, u32 from, u32 to) const {
     MemoSet<Value> vars;
-    for (u32 i = from; i < to && i < tags_.size(); ++i) vars.add(tags_[i].variable);
+    for (u32 i = from; i < to && i < tags_.size(); ++i)
+        if (!tags_[i].value.nil()) vars.add(tags_[i].variable);
     return detail::without_unread(t, vars);
 }
 
@@ -449,7 +455,22 @@ void Held::pin(Value trace, Facts& env) {
 
 // ---- the walk --------------------------------------------------------------------------
 
-Value Held::tagged(Value t, const MemoSet<Value>* raw) {
+Value Held::tagged(Value t, const MemoSet<Value>* raw, bool marks) {
+    marks_ = marks;
+    const Value r = start(t, raw);
+    marks_ = false;
+    return r;
+}
+
+Value Held::marked(Value t, const MemoSet<Value>& slots, const MemoSet<Value>& numbers, const MemoSet<Value>* raw) {
+    slots_ = &slots;
+    numbers_ = &numbers;
+    const Value r = start(t, raw);
+    slots_ = numbers_ = nullptr;
+    return r;
+}
+
+Value Held::start(Value t, const MemoSet<Value>* raw) {
     if (!t.is_trace() || !t.has_flags(F_STORAGE | F_WRITES) || !t.has_flags(F_VAR)) return t;
     // (each function's own tags: a name is its function's)
     index_ = Memo<Key2, u32>();
@@ -460,6 +481,30 @@ Value Held::tagged(Value t, const MemoSet<Value>* raw) {
     const Value r = walk(t, env);
     raw_ = nullptr;
     return r;
+}
+
+// the value a line sets one of marked()'s variables to, marked: a hash, a
+// sum, a number; another variable's stays that one's name
+Value Held::mark(Value set, const Facts& env) {
+    if (!slots_ || !set.is(Op::SETVAR, 2)) return set;
+    const Value x = set[1];
+    if (!(x.is_int() ? numbers_ : slots_)->contains(set[0]) || !(x.is_int() || x.is(Op::SHA3) || x.is(Op::ADD))) return set;
+    const Value r = mk(Op::SETVAR, set[0], mk(Op::LOC, slot(x, env)));
+    cx().pcs.inherit(r, set);
+    return r;
+}
+
+// ... those set at once: the setvars of a loop, of a continue
+Value Held::mark_all(Value sets, const Facts& env) {
+    if (!slots_ || !sets.is_list()) return sets;
+    SmallVec<Value, 8> out;
+    bool changed = false;
+    for (Value s : sets.args()) {
+        const Value n = mark(s, env);
+        changed |= n != s;
+        out.push_back(n);
+    }
+    return changed ? mk_list(out.span()) : sets;
 }
 
 Value Held::walk(Value trace, Facts& env) {
@@ -516,7 +561,7 @@ Value Held::line(Value l, Facts& env) {
             // (its setvars once, before it; then its condition and its body,
             // where what no iteration changes holds: its summary is the
             // whole loop's, its variables' sets among it)
-            ops[3] = exp(l[3], env, memo);
+            ops[3] = mark_all(exp(l[3], env, memo), env);
             kill(env, l);
             Facts in = env;
             Memo<Value, Value> inner;
@@ -527,7 +572,7 @@ Value Held::line(Value l, Facts& env) {
         case Op::CONTINUE: {
             // (its setvars at once: every value, then the variables)
             SmallVec<Value, 4> ops;
-            for (Value a : l.args()) ops.push_back(exp(a, env, memo));
+            for (Value a : l.args()) ops.push_back(mark_all(exp(a, env, memo), env));
             return made(ops.span());
         }
         default:
@@ -542,12 +587,12 @@ Value Held::line(Value l, Facts& env) {
         SmallVec<Value, 8> ops;
         for (Value a : l.args()) {
             Facts in = env;
-            ops.push_back(a.is_trace() ? walk(a, in) : exp(a, env, memo));
+            ops.push_back(a.is_trace() ? walk(a, in) : mark_all(exp(a, env, memo), env));
         }
         return made(ops.span());
     }
     SmallVec<Value, 8> ops;
-    for (Value a : l.args()) ops.push_back(exp(a, env, memo));
+    for (Value a : l.args()) ops.push_back(mark_all(exp(a, env, memo), env));
     if (l.is(Op::STORE, 4))
         ops[2] = slot(ops[2], env);
     else if (l.is(Op::STORE_RANGE) && l.size() > 1) {
@@ -555,9 +600,10 @@ Value Held::line(Value l, Facts& env) {
         // (up to another slot: that one too)
         if (ops[1].is(Op::SLOTS_TO, 2)) ops[1] = mk(Op::SLOTS_TO, slot(ops[1][0], env), slot(ops[1][1], env));
     }
-    const Value r = made(ops.span());
+    Value r = made(ops.span());
     if (l.is(Op::SETVAR, 2)) {
         const Value v = slot(ops[1], env);
+        r = mark(r, env);
         kill(env, l);
         if (!fact(env, l[0])) set(l[0], v, env);  // (a pinned one stays)
     } else {
@@ -566,9 +612,9 @@ Value Held::line(Value l, Facts& env) {
     return r;
 }
 
-// e with the slots of the accesses in it tagged
+// e with the slots of the accesses in it tagged, those marked too
 Value Held::exp(Value e, const Facts& env, Memo<Value, Value>& memo) {
-    if (env.empty() || !(e.is_expr() || e.is_list()) || !e.has_flags(F_STORAGE)) return e;
+    if (env.empty() || !(e.is_expr() || e.is_list()) || !e.has_flags(u8(marks_ ? F_STORAGE | F_VAR : F_STORAGE))) return e;
     if (const Value* m = memo.find(e)) return *m;
     check_stack();
     SmallVec<Value, 8> args;
@@ -578,7 +624,7 @@ Value Held::exp(Value e, const Facts& env, Memo<Value, Value>& memo) {
         changed |= n != a;
         args.push_back(n);
     }
-    const usize at = e.is(Op::STORAGE, 3) ? 2 : e.is(Op::STORAGE_RANGE, 2) ? 0 : args.size();
+    const usize at = e.is(Op::STORAGE, 3) ? 2 : e.is(Op::STORAGE_RANGE, 2) || (marks_ && e.is(Op::LOC, 1)) ? 0 : args.size();
     if (at < args.size()) {
         const Value s = slot(args[at], env);
         changed |= s != args[at];

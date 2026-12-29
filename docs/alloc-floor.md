@@ -621,6 +621,131 @@ user's bytecode 106 -> 0; c00904's unknown818ee976 shows its delegatecall
 again (`tests/readability/expect/52_memory_refs.txt`,
 `tests/r8_*_test.cpp`).
 
+## The least values of a function (round 12)
+
+(Switched off for now, `RunFlags::least_values`: what they read is more than
+what they lose, but they lose something - see there.)
+
+A floor is a fact of a path. Each line makes it, keeps it or loses it, and
+what is lost at one line is lost to every line after it: a join of two arms
+that allocated by lengths of their own, a loop that moves the word by an
+amount that can't be bounded, one write that isn't told apart. The next read
+of the pointer, `_194 = mem[64]`, is then any word; the write through it may
+be of the word at 64 itself, and of everything else: nothing placed through
+memory is known again before the function ends. On the 455 texts of the
+review most of the 115,990 reads left raw were behind such a write
+(`corpus/tools/memwhy.py`).
+
+But no path is needed to say that the pointer is at least 128. Whatever is
+written at 64 in the whole function is a word read there plus something, or a
+variable set to one, and no other write reaches it. That is an induction over
+the function, not over a path (`simplify/bounds.{hpp,cpp}`,
+`least_values(trace, entry lines)`):
+
+- **What is said**: for each variable a place of the trace comes from, a
+  number every value it is given is at least; for each word a place comes
+  from, itself at a constant place or at a sum of words nothing changes (a
+  struct's field: `mem[ceil32(cd[4]) + 448]`, `mem[_12 + 64]`), what it holds
+  is at least, at each point where it is read. The numbers are a constant plus
+  positive multiples of words nothing changes: the calldata's, the context's,
+  the results of calls the trace makes once, a word of the storage no line of
+  the trace may change (each store is of another place, no call may come back:
+  the length of a stored array that the function copies, `mem[64] = _12 + 32 *
+  stor3.length + 32`) - and the variables a run sets once at most (on one line
+  in no loop, or on lines no path has two of), from where they are set. A pointer the function took, `_12 = mem[64]`, is such a
+  variable: what it points to has its fields at places told exactly, and the
+  pointers kept there are followed as the word at 64 is.
+- **The proof**: suppose it of every step of a run before this one. An
+  assignment gives a sum of words each at least what is supposed of it: at
+  least the sum of those. A write is apart from a word where its start is at
+  least the word's end - under the suppositions -, where the word's start is
+  at least the write's end, told exactly or at most a constant past its start,
+  or where the memory model says so whatever the words are; a number is
+  compared with another by the variables they both have, the last set of the
+  others put as what it is at least itself (`_15 + 32` past `_12 + 96`: `_15`
+  is at least `_12 + 256`). Where the write is that very word, the word holds
+  at least what is supposed of the value; else nothing is supposed of the
+  word from there on. Where paths meet, what both had; at a loop's head, what
+  the state before it and at each CONTINUE have. The walk checks this once
+  per line, from suppositions that start too high and are only lowered
+  (`meet`: the least constant, the least multiple of each word); the round
+  that lowers none is the proof. A loop's body is walked again until nothing
+  of it goes down, so that what comes after it starts from what it leaves: a
+  function of ten loops, each moving the word, is two or three rounds, not
+  ten. What still goes down after six turns (or six rounds) goes to nothing;
+  after sixty-four (sixteen), nothing is said.
+- **The premise** is the memory model's (`Top::Memory`): the words an address
+  is made of are below 2^64, those given unchecked excepted
+  (`alg::unchecked`): a sum with one of these says nothing, nor a variable
+  given one. Nothing is supposed of a compiler: a code that writes 64 with a
+  selector, lowers the word below what it wrote, or writes at a place made of
+  the calldata gets what its writes prove - nothing, there.
+
+**Where it is read** (`algebra/facts.hpp` `set_least_values`): installed by
+each pass's `FloorScope` for the trace it runs on. A decision about positions
+given facts - of the path, or none - is first asked with each variable and
+word it reads as its least value plus an atom of its own (`lowered`: "some e
+at least 0", which is what the induction gives; a variable's own least value
+down to the constants and the words given), and none of the path's facts: it
+depends on no path, so it is remembered by the pair of positions (`compare.cpp`
+`floored_decision`), where the same question with the facts of each line was
+asked again at each line. What that leaves open is asked as before, with the
+floors (`floored`) and the conditions of the path.
+
+Two places of the function's own objects are compared by one another too
+(`least_le`, before the facts: `mem/memory.cpp` `pos_near`): `_12 + 64 <= _15 +
+32 * i`, where `_15` is at least `_12 + 256`, whatever became of the floors
+since. The difference is taken, the variable set last put as what it is at
+least by those before it, until no word is subtracted any more - or the ranges
+alone place what is left (`ceil32(n)` past n). The word at 64 has one least
+value for all its reads, the function's first allocation: where the path has a
+floor of it, `_39 + 96`, that floor is compared so (`pos_near_floored`), `_39`
+by the pointers before it.
+
+**What a word is, exactly.** The same induction says more where a value is a
+sum told exactly - a number and words nothing changes, none left out: the word
+is that sum, not only at least it, as long as the paths that meet and the
+writes agree. So the field `mem[_12 + 64]`, given `_12 + 128` once and reached
+by no write since, is `_12 + 128` wherever it is read, and a place told by it,
+`mem[mem[_12 + 64] + 32]`, is `mem[_12 + 160]`, followed as any other: a struct
+in a struct in a struct (c00904). The memory pass puts such words in the place
+of their reads before it walks (`told_exactly`): its walk forgets at a loop's
+head what the loop writes through places it can't tell, and these are told.
+
+**The turn of a loop.** A function that does all its work in a loop takes its
+objects there: `_38 = mem[64]`, set at each turn, is no word of the function,
+and its fields were known to nothing. But the line sets it once at most at each
+turn, and where every read of it is past that line in the same turn - no read
+before it, none on a path of an `if` that leaves it out, none past the loop -,
+all the reads are of one word until the turn ends. So a variable has a scope, the
+loop of whose turn it is; what is said by it (the field `mem[_38 + 64]` is `_38 +
+128`, `_41` is at least `_38 + 192`) is said of words read in one turn; and at a
+CONTINUE, or on the way out, the words at its places are forgotten and the rest
+is what it is by the variables that stay (`scoped`, `past_turn`). Where two turns
+are compared - what a loop's lines read with what its other turns wrote, in the
+rewriting of loops - these are not read (`alg::WithoutTurns`), and the writes of
+"some turn" are placed by what the variable is at least in every one
+(`alg::least_value`).
+
+**An array of pointers** (`new Struct[](n)`: `simplify/array_fills.{hpp,cpp}`).
+The loop that makes one gives each element the place of an object it
+allocates at that turn. Which element is read later is an index's to say, so no
+word at one place is followed; the array is, whole: past the loop - left by its
+test, `n` turns made, the line that writes an element run at each of them, 32
+bytes further each time - every one of its words is at least what the line
+wrote, the end of the array and more. That holds until a write that isn't
+apart from the array's bytes: of an element (a whole number of words from the
+first), it lowers what is said to what it gives; of anything else, nothing is
+said any more. A read is of an element where its place is a whole number of
+words from the first one and the tests of its path put that number below `n` -
+the code's own bounds check, `if s >= mem[_14]: revert`, `mem[_14]` being told
+exactly. So `mem[mem[_14 + 32 * s + 32] + 96] = x` is a write past the array:
+the word at 64, and all that was allocated before, are as they were.
+
+What it does not say: that the objects two turns of a loop take are apart, nor
+what a field of an element holds. Those are the floors' and the tests of the
+path.
+
 ## Internal functions: what every call has (round 12)
 
 An internal function made a function of its own - a recursive one - was

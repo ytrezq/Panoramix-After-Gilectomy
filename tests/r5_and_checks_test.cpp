@@ -264,35 +264,38 @@ TEST_CASE("r5 01: a checked a - b used where the printed `and` or `or` may skip 
         CHECK(v[0][2].is(Op::SAFEMATH));
         same_runs(r);
     }
-    SUBCASE("the same, the subtraction's check failing otherwise: no call made first, the `and` turned")
+    SUBCASE("the same, the subtraction's check failing otherwise: its call the product's operand, each failing as it did")
     {
-        // (the product's call made first would run its Panic(0x11) check
-        // before the subtraction's other failure; the subtraction's call put
-        // first in the test instead: `if SafeMath.sub(a, b) != ... and x`)
+        // (r12, the checks left calls where they stand: SafeMath.mul(x,
+        // SafeMath.sub(a, b)) / c - the operand's call runs first, its failure
+        // without data before the product's Panic(0x11))
         const Value ck_sub = check(alg::cmp(Op::GT, diff, a), mk(Op::REVERT, None));
         const Value cond = mk(Op::AND, alg::to_bool(x), alg::iszero(alg::cmp(Op::EQ, diff, alg::div(prod, x))));
         const Value body = tr({ck_sub, check(cond, panic_line(0x11)), ret(alg::div(prod, c))});
         const Rewritten r = rewrite(body);
         REQUIRE(r.table);
-        REQUIRE(r.after[0].trace.size() == 2);
-        const Value test = r.after[0].trace[0][0];
-        REQUIRE(test.is(Op::AND, 2));
-        CHECK(mentions(test[0], Op::SAFEMATH));
-        CHECK(test[1] == alg::to_bool(x));
+        CHECK(r.table->fns.size() == 2);
+        REQUIRE(r.after[0].trace.size() == 1);
+        const Value v = r.after[0].trace[0][0][0][1];
+        REQUIRE(v.is(Op::DIV, 2));
+        REQUIRE(v[0].is(Op::SAFEMATH));
+        CHECK(r.table->fns[usize(v[0][0].small_val())].op == SafeMathTable::Arith::Mul);
+        CHECK(v[0][2].is(Op::SAFEMATH));
         CHECK_FALSE(lazy_call(r.after[0].trace));
         same_runs(r);
     }
     SUBCASE("solidity 0.8.10's mul check `and(iszero(iszero(x)), gt(y, div(max, x)))`: `x and y > -1 / x` (c00158)")
     {
-        // (the product, distributed, isn't recognized in this form: the `and` turned)
+        // (r12: the product, distributed, is recognized in this form too: one line,
+        // the calls its operands)
         const Value ck_sub = check(alg::cmp(Op::LT, a, b), panic_line(0x11));
         const Value cond = mk(Op::AND, alg::to_bool(x), alg::cmp(Op::GT, diff, alg::div(max_word(), x)));
         const Value body = tr({ck_sub, check(cond, panic_line(0x11)), ret(alg::div(prod, c))});
         const Rewritten r = rewrite(body);
         REQUIRE(r.table);
         CHECK(r.table->fns[0].op == SafeMathTable::Arith::Sub);
-        REQUIRE(r.after[0].trace.size() == 2);
-        CHECK(mentions(r.after[0].trace[0][0][0], Op::SAFEMATH));
+        REQUIRE(r.after[0].trace.size() == 1);
+        CHECK(mentions(r.after[0].trace[0], Op::SAFEMATH));
         CHECK_FALSE(lazy_call(r.after[0].trace));
         same_runs(r);
     }
@@ -368,13 +371,18 @@ TEST_CASE("r5 01: a checked result used only in a call's gas keeps its check (th
     const Value a = cd(36), b = cd(68);
     const Value diff = alg::sub(a, b);
     const Value ck_sub = check(alg::cmp(Op::LT, a, b), panic_line(0x11));
-    SUBCASE("in the gas only: the check stays")
+    SUBCASE("in the gas only: the check stays, its operation's call where it stood")
     {
         const Value call = mk(Op::CALL, {Value::small(1), diff, Value::leaf(Op::CALLER), Value::small(0), None, None});
         const Value body = tr({ck_sub, call, V("(stop)")});
         const Rewritten r = rewrite(body);
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == body);
+        // (r12: a line that evaluates it, before the call - never in the gas)
+        REQUIRE(r.table);
+        const Value t = r.after[0].trace;
+        REQUIRE(t.size() == 3);
+        CHECK(mentions(t[0], Op::SAFEMATH));
+        REQUIRE(t[1].is(Op::CALL));
+        CHECK_FALSE(mentions(t[1], Op::SAFEMATH));
     }
     SUBCASE("in the value too (Gnosis Safe's refund: value x wei, gas 2300 * (not x)): the call, evaluated there")
     {

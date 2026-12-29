@@ -143,6 +143,25 @@ TEST_CASE("r12 storage held: the tags - what a variable holds where it is read, 
     // (past the line that sets it to a number: the variable)
     CHECK(g[5] == V("(store 256 0 tmp1 1)"));
     CHECK(h.untagged(g) == t);
+    // (the names the traces take since: no tag's, the next past them)
+    const u32 tags = h.count();
+    h.past(h.tag(tags).name_id() + 3);
+    CHECK(h.count() == tags + 3);
+    CHECK(h.value(h.tag(tags)).nil());
+    CHECK(h.untagged(h.tag(tags)) == h.tag(tags));
+    // the sums and hashes some variables are set to, marked as slots
+    MemoSet<Value> slots, numbers;
+    slots.add(V("tmp5"));
+    slots.add(V("tmp1"));
+    const Value m = h.marked(g, slots, numbers);
+    CHECK(m[0][1] == V("(loc (sha3 (sized 32 param0) (sized 32 3)))"));
+    REQUIRE(m[2][1].is(Op::LOC, 1));
+    CHECK(m[2][1] != V("(loc (add 4 tmp1))"));
+    CHECK(h.untagged(m[2][1]) == V("(loc (add 4 tmp1))"));
+    CHECK(m[2][1][0][1].name_id() >= h.tag(tags).name_id() + 3);
+    CHECK(m[4] == V("(setvar tmp1 9)"));
+    numbers.add(V("tmp1"));
+    CHECK(h.marked(g, slots, numbers)[4] == V("(setvar tmp1 (loc 9))"));
 }
 
 TEST_CASE("r12 storage held: a library's storage pointers - the params the slots, against what can't be one") {

@@ -307,6 +307,16 @@ TEST_CASE("r12 selects: a value by a test is the value or 0") {
     CHECK(text(less) == "-cd[4] + 1000 if cd[4] < 1000 else 0");
     CHECK(text("(div " + kB + " " + less + ")") == "cd[36] / (-cd[4] + 1000 if cd[4] < 1000 else 0)");
     CHECK(text("(div " + kB + " (mul " + kA + " (lt " + kC + " " + kD + ")))") == "cd[36] / (cd[4] if cd[68] < cd[100] else 0)");
+    // (more words than one, a number among them: c00051's `-1 * _438 * (_438 >′ 0)`)
+    CHECK(text("(mul -1 " + kA + " (sgt " + kA + " 0))") == "-cd[4] if cd[4] >\u2032 0 else 0");
+    CHECK(text("(mul 7 " + kA + " " + kB + " (lt " + kC + " " + kD + "))") == "7 * cd[4] * cd[36] if cd[68] < cd[100] else 0");
+    CHECK(text("(div " + kB + " (mul " + kA + " " + kD + " (lt " + kC + " 9)))") == "cd[36] / (cd[4] * cd[100] if cd[68] < 9 else 0)");
+    const std::string fee = "(add (mul 7000 (lt " + kA + " 1000)) (mul -7 " + kA + " (lt " + kA + " 1000)))";
+    CHECK(text("(div " + kB + " " + fee + ")") == "cd[36] / (-7 * cd[4] + 7000 if cd[4] < 1000 else 0)");
+    for (const std::string& e : {fee, "(div " + kB + " " + fee + ")", "(mul 7 " + kA + " " + kB + " (lt " + kC + " " + kD + "))", "(div " + kB + " (mul -3 " + kA + " (slt " + kC + " " + kD + ")))"})
+        CHECK(text_runs(V("{(return (sized 32 " + e + "))}")));
+    CHECK(text("(mul 3 (safemath 0 " + kA + " " + kB + ") (bool " + kA + "))").find(" else ") == std::string::npos);
+    CHECK(text("(mul 3 " + kA + " (lt " + kC + " 5) (gt " + kD + " 6))").find(" else ") == std::string::npos);
     // a size, a product within a sum, a value that may fail: as they were
     CHECK(text("(mul 32 (bool " + kA + "))") == "32 * bool(cd[4])");
     CHECK(text("(add " + kB + " (mul " + kA + " (bool " + kC + ")))") == "cd[36] + cd[4] * bool(cd[68])");

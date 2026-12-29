@@ -84,7 +84,11 @@ std::optional<Value> fields_eq(Value e) {
         u32 bits = std::min(alg::max_bits(b[1]), alg::range_bits(b[1]));
         if (const auto n = mem::width_u64(b[1]); n && *n < 32) bits = std::min(bits, u32(8 * *n));
         if (bits + *s > 256) continue;
-        const Value top = alg::mask(i64(256 - *s), i64(*s), -i64(*s), a);
+        Value top = alg::mask(i64(256 - *s), i64(*s), -i64(*s), a);
+        // (of a, bytes moved up: the bytes, whole - `mem[p len 4] == mem[q len
+        // 4]`, no `uint32(mem[p len 4])`)
+        if (top.is(Op::MASK_SHL, 4) && top[1] == small(0) && top[2] == small(0) && top[0].is_small())
+            if (const auto n = mem::width_u64(top[3]); n && i64(8 * *n) <= top[0].small_val()) top = top[3];
         // (a mask of a itself says no more than the difference)
         if (top.is(Op::MASK_SHL) && top.args().back() == a) continue;
         return alg::cmp(Op::EQ, top, b[1]);

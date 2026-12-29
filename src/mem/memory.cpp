@@ -113,7 +113,9 @@ Place place(Value v) {
 
 namespace {
 
-// the variables, the leaves and the reads v is made of, in order: a LIST
+// the variables, the leaves and the reads v is made of - what is made of
+// numbers alone and is none itself with them, the bytes from 0 on that a call
+// returned -, in order: a LIST
 Value parts_of(Value v) {
     Memo<Value, Value>& known = cx().state<PosMemo>().parts;
     if (const Value* l = known.find(v)) return *l;
@@ -127,7 +129,8 @@ Value parts_of(Value v) {
             continue;
         }
         if (!(x.is_expr() || x.is_list()) || !seen.add(x)) continue;
-        if (x.size() == 0 || x.is(Op::MEM) || x.is(Op::CALLDATALOAD) || x.is(Op::STORAGE)) out.push_back(x);
+        const bool numbers = x.is_expr() && std::ranges::all_of(x.args(), [](Value a) { return a.is_int(); });
+        if (numbers || x.is(Op::MEM) || x.is(Op::CALLDATALOAD) || x.is(Op::STORAGE)) out.push_back(x);
         for (Value a : x.args()) todo.push_back(a);
     }
     std::sort(out.begin(), out.end(), [](Value a, Value b) { return a.raw() < b.raw(); });
@@ -284,27 +287,46 @@ Tri with_conditions(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Fact
     return ask(a, b);
 }
 
+// (r12) a <= b (True), b < a (False) by what the pointers of the function are
+// at least by one another (alg::least_le): no path says it
+Tri pos_near(Value a, Value b, bool strict) {
+    if (alg::least_le(a, b, strict)) return Tri::True;
+    return alg::least_le(b, a, !strict) ? Tri::False : Tri::None;
+}
+// - and what the facts given leave open: by what their words are at least
+// whatever the path, or, where the path says more of the side to be past the
+// other - `mem[64]`, at least the pointer allocated last and its bytes -, by
+// the pointers before that floor
+Tri pos_least(Op op, Value a, Value b, const Facts& f) {
+    if (const Tri t = alg::decide_by_least(op, a, b, f); t == Tri::True || t == Tri::False) return t;
+    if (!f.any_floor()) return Tri::None;
+    const bool strict = op == Op::LT;
+    if (const Value fb = alg::floored(b, f); fb != b && alg::least_le(a, fb, strict)) return Tri::True;
+    if (const Value fa = alg::floored(a, f); fa != a && alg::least_le(b, fa, !strict)) return Tri::False;
+    return Tri::None;
+}
+
 // (with floors: what holds whatever the words are is decided without them
 // first - the same pairs come back at every walk, memoized -, the floors read
-// only where that leaves it open: what holds without facts holds with them)
-Tri pos_le(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_le_free(a, b); t != Tri::None) return t;
+// only where that leaves it open: what holds without facts holds with them;
+// r12: where facts are given, none among them included, the least values of the
+// function before them and after them - by_path: what the path alone says,
+// remembered whatever the least values are)
+template <class Free>
+Tri pos_decided(Op op, Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts* f, Free&& free) {
+    const Facts* const given = f && alg::least_values_on() ? f : nullptr;
+    if (given || (f && f->any_floor()))
+        if (const Tri t = free(a, b); t != Tri::None) return t;
+    if (given)
+        if (const Tri t = pos_near(a, b, op == Op::LT); t != Tri::None) return t;
+    const Value a0 = a, b0 = b;
     floors_applied(a, b, f);
-    if (!f) return pos_le_free(a, b);
-    if (a == b) return Tri::True;
-    return with_conditions(&PosMemo::le_known, a, b, *f, pos_le_free,
-                           [](Value x, Value y, const Facts* c) { return alg::le(x, y, alg::memory_top(), c); });
+    const auto by_path = [op](Value x, Value y, const Facts* c) { return alg::decide_by_path(op, x, y, *c); };
+    const Tri t = !f ? free(a, b) : a == b ? tri(op == Op::LE) : with_conditions(memo, a, b, *f, free, by_path);
+    return t != Tri::None || !given ? t : pos_least(op, a0, b0, *given);
 }
-Tri pos_lt(Value a, Value b, const Facts* f) {
-    if (f && f->any_floor())
-        if (const Tri t = pos_lt_free(a, b); t != Tri::None) return t;
-    floors_applied(a, b, f);
-    if (!f) return pos_lt_free(a, b);
-    if (a == b) return Tri::False;
-    return with_conditions(&PosMemo::lt_known, a, b, *f, pos_lt_free,
-                           [](Value x, Value y, const Facts* c) { return alg::lt(x, y, alg::memory_top(), c); });
-}
+Tri pos_le(Value a, Value b, const Facts* f) { return pos_decided(Op::LE, &PosMemo::le_known, a, b, f, pos_le_free); }
+Tri pos_lt(Value a, Value b, const Facts* f) { return pos_decided(Op::LT, &PosMemo::lt_known, a, b, f, pos_lt_free); }
 // len is 0 (True), > 0 (False)
 Tri is_empty(Value len, const Facts* f) {
     if (auto n = nat(len)) return tri(*n == 0);
@@ -2711,7 +2733,7 @@ std::optional<TimesByte> times_byte(Value e) {
 
 // whether the value of the store a may read bits the store b writes (of
 // its slot, or of one that may be it) - python store_reads_written
-bool store_reads_written(Value a, Value b) {
+bool store_reads_written(Value a, Value b, bool (*apart)(Value, Value)) {
     const Value bsize = b[0], boff = b[1], bslot = b[2];
     const Value v = a[3];
     if (!v.has_flags(F_STORAGE)) return false;
@@ -2732,7 +2754,7 @@ bool store_reads_written(Value a, Value b) {
         }
         if (x.is(Op::STORAGE, 3)) {
             auto d = alg::const_diff(x[2], bslot);
-            if (!(d && *d != kZero)) {
+            if (!(d && *d != kZero) && !(apart && apart(x[2], bslot))) {
                 if (!x[0].is_small() || !x[1].is_small() || !bsize.is_small() || !boff.is_small()) return true;
                 const i64 roff = std::max<i64>(0, x[1].small_val()) + from;
                 const i64 rsize = std::min(x[0].small_val() - from, taken), off = boff.small_val(), size = bsize.small_val();
@@ -2822,7 +2844,7 @@ SmallVec<Value, 8> merge_zeros(std::span<const Value> stores, const Facts* facts
 
 }  // namespace
 
-SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
+SmallVec<Value, 4> split_store(Value line, const Facts* facts, bool (*apart)(Value, Value)) {
     SmallVec<Value, 4> one{line};
     if (!line.is(Op::STORE, 4)) return one;
     if (auto r = byte_field_store(line)) return SmallVec<Value, 4>{*r};
@@ -2872,7 +2894,7 @@ SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
         return SmallVec<Value, 4>{l};
     }
     SmallVec<Value, 8> merged = merge_zeros(res.span(), facts);
-    auto ordered = in_order(merged.span(), [](Value a, Value b) { return store_reads_written(a, b); });
+    auto ordered = in_order(merged.span(), [apart](Value a, Value b) { return store_reads_written(a, b, apart); });
     if (!ordered) return one;
     return *ordered;
 }

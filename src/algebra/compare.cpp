@@ -284,7 +284,11 @@ private:
     }
     bool proves(Value fact, const Cmp& c) {
         auto fc = as_cmp(fact, true);
-        if (!fc || fc->sign != c.sign) return false;
+        if (!fc || (fc->a != c.a && fc->b != c.b)) return false;
+        // (r12) of two words below 2^255 - places, lengths - the signed
+        // comparison is the unsigned one: `require offset + 31 <' end`, that the
+        // word read at offset is within what a call returned
+        if (fc->sign != c.sign && (q_.range_bits(fc->a, top_) > 255 || q_.range_bits(fc->b, top_) > 255)) return false;
         auto ranges_le = [&](Value x, Value y, bool strict) {
             Tri t = c.sign ? (strict ? q_.slt(x, y, top_) : q_.sle(x, y, top_))
                            : (strict ? q_.lt(x, y, top_) : q_.le(x, y, top_));
@@ -294,7 +298,9 @@ private:
         const bool need = c.strict && !fc->strict;
         if (fc->a == c.a && (fc->b == c.b ? !need : ranges_le(fc->b, c.b, need))) return true;
         if (fc->b == c.b && fc->a != c.a && ranges_le(c.a, fc->a, need)) return true;
-        return false;
+        // (r12) x < y is x + 1 <= y, and x <= y - 1: neither sum wraps
+        if (!fc->strict || c.strict) return false;
+        return fc->a == c.a ? ranges_le(add(fc->b, Value::small(-1)), c.b, false) : ranges_le(c.a, add(fc->a, Value::small(1)), false);
     }
 
     const Facts* facts_;
@@ -367,40 +373,82 @@ Tri int_cmp(Value a, Value b, bool strict, Top top, RangeQuery& q) {
 // itself says (require rds + p >= p + n + 32, with p's floor: p is then F +
 // d in the question, not in the fact) - each answer holds, the floors only
 // add facts.
+// (r12) Before that: the question with the least values of the function in
+// the place of the variables and words read (lowered: each at least that,
+// wherever the function reads it), none of the path's facts asked - the same
+// pairs come back at every line and every walk, so what they get is
+// remembered (LeastMemo). What it leaves open is asked as it was, with the
+// floors and the conditions of the path.
+struct LeastMemo final : ModuleState {
+    Memo<Key3, Tri> made;
+    void clear_caches() override { made.clear(); }
+};
+
+// op: which question it is (a memo's key)
 template <class F>
-Tri floored_decision(Value a, Value b, Top top, const Facts* facts, F&& decide) {
-    if (!(is_memory(top) && facts && facts->any_floor())) return decide(a, b);
+Tri least_decision(u64 op, Value fa, Value fb, Top top, F&& decide) {
+    const Value la = lowered(fa), lb = lowered(fb);
+    if (la == fa && lb == fb) return Tri::None;
+    const Key3 key{la.raw(), lb.raw(), op << 8 | u64(top)};
+    LeastMemo& m = cx().state<LeastMemo>();
+    if (const Tri* got = m.made.find(key)) return *got;
+    const Tri t = decide(la, lb, nullptr);
+    m.made.put(key, t);
+    return t;
+}
+template <class F>
+Tri floored_decision(u64 op, Value a, Value b, Top top, const Facts* facts, F&& decide) {
+    if (!(is_memory(top) && floors_on(facts))) return decide(a, b, facts);
     const Value fa = floored(a, *facts), fb = floored(b, *facts);
-    const Tri t = decide(fa, fb);
-    if (t != Tri::None || (fa == a && fb == b)) return t;
-    return decide(a, b);
+    if (least_values_on())
+        if (const Tri t = least_decision(op, fa, fb, top, decide); t != Tri::None) return t;
+    const Tri t = decide(fa, fb, facts);
+    return t != Tri::None || (fa == a && fb == b) ? t : decide(a, b, facts);
 }
 
 Tri int_lt(Value a, Value b, Top top, const Facts* facts) {
-    return floored_decision(a, b, top, facts, [&](Value x, Value y) {
+    return floored_decision(1, a, b, top, facts, [&](Value x, Value y, const Facts* f) {
         const Value ab[2] = {x, y};
-        RangeQuery q(facts, ab);
+        RangeQuery q(f, ab);
         return guarded([&] { return int_cmp(x, y, true, top, q); }, Tri::None);
     });
 }
 
 Tri int_le(Value a, Value b, Top top, const Facts* facts) {
-    return floored_decision(a, b, top, facts, [&](Value x, Value y) {
+    return floored_decision(2, a, b, top, facts, [&](Value x, Value y, const Facts* f) {
         const Value ab[2] = {x, y};
-        RangeQuery q(facts, ab);
+        RangeQuery q(f, ab);
         return guarded([&] { return int_cmp(x, y, false, top, q); }, Tri::None);
     });
 }
 
 // ---- words -------------------------------------------------------------------------
 
+namespace {
+Tri decide_words(Op op, Value a, Value b, Top top, const Facts* facts) {
+    const Value ab[2] = {a, b};
+    Decider d(facts, top, ab);
+    return guarded([&] { return d.decide_op(op, a, b); }, Tri::None);
+}
+}  // namespace
+
 Tri decide_cmp(Op op, Value a, Value b, Top top, const Facts* facts) {
     if (!is_cmp_op(op)) return Tri::None;
-    return floored_decision(a, b, top, facts, [&](Value x, Value y) {
-        const Value ab[2] = {x, y};
-        Decider d(facts, top, ab);
-        return guarded([&] { return d.decide_op(op, x, y); }, Tri::None);
-    });
+    return floored_decision(u64(op) + 3, a, b, top, facts,
+                            [&](Value x, Value y, const Facts* f) { return decide_words(op, x, y, top, f); });
+}
+
+Tri decide_by_path(Op op, Value a, Value b, const Facts& facts) {
+    if (!is_cmp_op(op)) return Tri::None;
+    const WithoutLeastValues none;
+    const Value fa = floored(a, facts), fb = floored(b, facts);
+    const Tri t = decide_words(op, fa, fb, memory_top(), &facts);
+    return t != Tri::None || (fa == a && fb == b) ? t : decide_words(op, a, b, memory_top(), &facts);
+}
+Tri decide_by_least(Op op, Value a, Value b, const Facts& facts) {
+    if (!is_cmp_op(op) || !least_values_on()) return Tri::None;
+    return least_decision(u64(op) + 3, floored(a, facts), floored(b, facts), memory_top(),
+                          [&](Value x, Value y, const Facts* f) { return decide_words(op, x, y, memory_top(), f); });
 }
 
 Tri lt(Value a, Value b, Top top, const Facts* facts) { return decide_cmp(Op::LT, a, b, top, facts); }
@@ -648,14 +696,19 @@ CondBounds cond_bounds(Value cond) {
 
 namespace {
 
-bool has_minmax(Value v, MemoSet<Value>& seen) {
-    check_stack();
+// (remembered: every piece of the known memory is asked at every condition)
+struct MinMaxState final : ModuleState {
+    Memo<Value, bool> has;
+};
+bool has_minmax(Value v, MinMaxState& st) {
     if (!v.is_expr()) return false;
     if (v.is(Op::MIN) || v.is(Op::MAX)) return true;
-    if (!seen.add(v)) return false;
-    for (Value a : v.args())
-        if (has_minmax(a, seen)) return true;
-    return false;
+    if (const bool* r = st.has.find(v)) return *r;
+    check_stack();
+    bool r = false;
+    for (Value a : v.args()) r = r || has_minmax(a, st);
+    st.has.put(v, r);
+    return r;
 }
 
 Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
@@ -678,10 +731,7 @@ Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
 }  // namespace
 
 Value apply_constraint(Value exp, Value cond) {
-    {
-        MemoSet<Value> seen;
-        if (!has_minmax(exp, seen)) return exp;
-    }
+    if (!has_minmax(exp, cx().state<MinMaxState>())) return exp;
     Facts f = Facts().with_cond(cond);
     Memo<Value, Value> memo;
     return guarded([&] { return constrain(exp, f, memo); }, exp);

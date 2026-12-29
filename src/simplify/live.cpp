@@ -106,8 +106,16 @@ struct LiveState final : ModuleState {
     Memo<Key3, i8> apart_with;
     Memo<Key3, Value> left_with;
     static constexpr usize kMostSaid = 130'000;
+    // (what is decided with facts, none among them included, is decided with the
+    // least values of the function too, alg::floors_on: with others, all of it
+    // is asked again)
+    u32 least = 0;
 
     void room() {
+        if (const u32 now = alg::least_values_id(); now != least) {
+            forget();
+            least = now;
+        }
         if (std::max({ranges.size(), conditions.size(), ends.size(), places.size(), points.size(), said.size(), exact.size(), before_it.size(), past_test.size(),
                       left.size(), apart_with.size(), left_with.size(), touching.size()}) >= kMostSaid)
             forget();
@@ -211,8 +219,10 @@ bool apart_in(Value w, Value start, Value len, const alg::Facts* f) {
 // a bit of 64 for a Value
 u64 bit_of(Value v) { return u64(1) << (v.raw() * 0x9e3779b97f4a7c15ull >> 58); }
 
-// What e is made of, a bit for each of its variables, leaves and reads: two
-// expressions without a bit in common share nothing (with one, they may).
+// What e is made of, a bit for each of its variables, leaves and reads - and
+// for what is made of numbers alone and is none itself, the bytes from 0 on that
+// a call returned: two expressions without a bit in common share nothing (with
+// one, they may).
 u64 things(Value e) {
     if (e.nil() || e.is_int()) return 0;
     if (e.is_name() || e.is_leaf()) return bit_of(e);
@@ -222,6 +232,7 @@ u64 things(Value e) {
     const bool read = e.size() == 0 || e.is(Op::MEM) || e.is(Op::CALLDATALOAD) || e.is(Op::STORAGE);
     u64 m = read ? bit_of(e) : 0;
     for (Value a : e.args()) m |= things(a);
+    if (!m && e.is_expr()) m = bit_of(e);
     cx().state<LiveState>().things.put(e, m);
     return m;
 }
@@ -533,7 +544,7 @@ alg::Facts with_values(const alg::Facts& c, Value values) {
 // that are about them, said with those values too
 template <class F>
 bool sure(Value w, const LiveRange& r, const Known& known, F&& decide) {
-    const alg::Facts* fl = known.floors && known.floors->any_floor() ? known.floors : nullptr;
+    const alg::Facts* fl = alg::floors_on(known.floors) ? known.floors : nullptr;
     auto plain = [&](Value x, const LiveRange& y) {
         return decide(x, y, static_cast<const alg::Facts*>(nullptr)) || (fl && decide(x, y, fl));
     };
@@ -661,10 +672,10 @@ public:
         point_ = st.compared(known.floors, tests, Value());
         valued_ = known.values.nil() ? point_ : st.compared(known.floors, tests, known.values);
         tests_ = mem::known_of(tests);
-        if (known.floors && known.floors->any_floor()) floors_ = known.floors;
+        if (alg::floors_on(known.floors)) floors_ = known.floors;
         ends_ = ends_with(w[0], w[1], nullptr);
         if (floors_) floored_ = ends_with(w[0], w[1], floors_);
-        plain_ = ends_.plain && (!floors_ || (floored_.plain && floors_->floors_only()));
+        plain_ = ends_.plain && (!floors_ || (floored_.plain && (floors_->empty() || floors_->floors_only())));
     }
 
     // What it leaves of r to be read from before it: NIL, r whole, no byte of
@@ -693,7 +704,7 @@ public:
         }
         if (!values && plain_ && ends.plain) {
             const mem::Known known[2] = {tests_, mem::known_of(r.when)};
-            if (unordered(ends_, ends, known) && (!floors_ || unordered(floored_, floored(), known))) return kZero;
+            if (unordered(ends_, ends, known) && (!floors_ || (unordered(floored_, floored(), known) && !by_least(ends, floored())))) return kZero;
         }
         const Key3 key{w_.raw(), values ? valued_ : point_, n.number};
         if (const Value* x = st.left.find(key)) return *x == kApart ? Value() : *x;
@@ -708,6 +719,18 @@ private:
     static bool unordered(const Ends& w, const Ends& x, std::span<const mem::Known> known) {
         return mem::unordered(w.start, x.start, known) && mem::unordered(w.end, x.start, known) &&
                (x.end.v.nil() || (mem::unordered(w.start, x.end, known) && mem::unordered(w.end, x.end, known)));
+    }
+    // (r12) one of the ends of w is before or after one of the range's, x - f:
+    // with the floors -, by what the pointers of the function are at least by
+    // one another
+    bool by_least(const Ends& x, const Ends& f) const {
+        if (!alg::least_values_on()) return false;
+        const auto ordered = [](Value p, Value q) { return alg::least_le(p, q) || alg::least_le(q, p); };
+        const auto any = [&](const Ends& a, const Ends& b) {
+            return ordered(a.start.v, b.start.v) || ordered(a.end.v, b.start.v) || (!b.end.v.nil() && (ordered(a.start.v, b.end.v) || ordered(a.end.v, b.end.v)));
+        };
+        const auto same = [](const Ends& a, const Ends& b) { return a.start.v == b.start.v && a.end.v == b.end.v; };
+        return any(ends_, x) || (!same(floored_, ends_) && any(floored_, x)) || (!same(f, x) && any(ends_, f));
     }
     static inline const Value kApart = Value::small(1);
     Value w_;
@@ -780,28 +803,42 @@ public:
 
     // e, read after the line, as an expression read before it: the same
     // value; NIL when none is known
-    Value exact(Value e) {
+    Value exact(Value e) { return exact(e, floors_); }
+    // (facts: what holds before the line where e is read)
+    Value exact(Value e, const alg::Facts* facts) {
         if (!(s_.writes & summary(e).reads)) return e;
+        const u64 id = facts ? facts->identity() : 0;
         if (line_.nil()) {
-            if (const Value* x = exact_.find(e)) return *x;
-            const Value x = compute(e);
-            exact_.put(e, x);
+            const Key2 key{e.raw(), id};
+            if (const Value* x = exact_.find(key)) return *x;
+            const Value x = compute(e, facts);
+            exact_.put(key, x);
             return x;
         }
         LiveState& st = cx().state<LiveState>();
-        const Key3 key{line_.raw(), floors_ ? floors_->identity() : 0, e.raw()};
+        const Key3 key{line_.raw(), id, e.raw()};
         if (const Value* x = st.exact.find(key)) return *x;
-        const Value x = compute(e);
+        const Value x = compute(e, facts);
         st.exact.put(key, x);
         return x;
     }
+    // e, read after the line where `when` held before it: a word written in
+    // part or by as many bytes as a length says is known where they say so -
+    // the offset a call returned, `mem[p]` past `mem[p len return_data.size] =
+    // ext_call.return_data` and `require return_data.size >= 32`
+    Value exact_where(Value e, const alg::Facts& when) {
+        const Value x = exact(e);
+        if (!x.nil() || write_.nil() || when.empty()) return x;
+        const alg::Facts f = both(floors_, when);
+        return exact(e, &f);
+    }
 
     // r, read after the line - where `after` holds, the floors, and its own
-    // conditions - said before it
-    LiveRange operator()(const LiveRange& r, const alg::Facts& after, const char* cause, Value line) {
+    // conditions; when: those before the line - said before it
+    LiveRange operator()(const LiveRange& r, const alg::Facts& after, const char* cause, Value line, const alg::Facts& when = {}) {
         LiveRange x = r;
-        x.start = exact(r.start);
-        x.len = r.len.nil() ? Value() : exact(r.len);
+        x.start = exact_where(r.start, when);
+        x.len = r.len.nil() ? Value() : exact_where(r.len, when);
         if (!x.start.nil() && (r.len.nil() || !x.len.nil())) {
             // (too large to be carried on: from the least constant its start
             // may be)
@@ -810,7 +847,7 @@ public:
             x.len = Value();
         } else {
             const alg::Facts f = both(&after, r.when);
-            x.start = exact(x.start.nil() ? low(r.start, f, 0) : r.start);
+            if (x.start.nil()) x.start = exact(low(r.start, f, 0));
             if (x.start.nil()) x.start = kZero;
             x.len = Value();
             if (!r.len.nil()) {
@@ -857,17 +894,26 @@ private:
         SmallVec<alg::Fact, 32> v;
         w.to_vector(v);
         Conditions r{{}, true};
-        for (const alg::Fact& f : v) {
-            Value c = exact(f.a);
-            if (c.nil()) continue;
+        const auto add = [&](const alg::Fact& f, Value c) {
             c = zeroed(c, zero);
             if (c.is_int() || c.is_bool()) {
                 if (c.is_int() ? int_sign(c) == 0 : c.is_false()) r.hold = false;
-                continue;
+                return;
             }
-            if (exp_size(c, kMaxNodes) > kMaxNodes) continue;
+            if (exp_size(c, kMaxNodes) > kMaxNodes) return;
             r.is = c == f.a ? r.is.with(f) : r.is.with_cond(c);
+        };
+        SmallVec<alg::Fact, 8> left;
+        for (const alg::Fact& f : v) {
+            if (const Value c = exact(f.a); !c.nil())
+                add(f, c);
+            else
+                left.push_back(f);
         }
+        // (the others where these hold: exact_where)
+        if (const alg::Facts known = r.is; !known.empty())
+            for (const alg::Fact& f : left)
+                if (const Value c = exact_where(f.a, known); !c.nil()) add(f, c);
         return r;
     }
 
@@ -875,24 +921,25 @@ private:
         for (usize i = 0; i < names.size(); ++i) values_.add(names[i], values[i]);
     }
 
-    Value compute(Value e) {
+    Value compute(Value e, const alg::Facts* facts) {
         const u32 changed = s_.writes & summary(e).reads;
         if (!values_.empty()) return changed & ~S_VARS ? Value() : values_(e);
-        if (!write_.nil()) return changed & ~S_MEM ? Value() : written(e);
-        return changes(s_, summary(e), floors_) ? Value() : e;
+        if (!write_.nil()) return changed & ~S_MEM ? Value() : written(e, facts);
+        return changes(s_, summary(e), facts) ? Value() : e;
     }
 
     // e with each of its reads of memory as it is before the write: what the
     // write leaves, or what it writes there
-    Value written(Value e) {
+    Value written(Value e, const alg::Facts* facts) {
         if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_MEM)) return e;
         if (e.is(Op::INTERNAL) || e.is(Op::LEAVE)) return Value();  // (reads all of it)
-        if (const Value* x = written_.find(e)) return *x;
+        const Key2 key{e.raw(), facts ? facts->identity() : 0};
+        if (const Value* x = written_.find(key)) return *x;
         check_stack();
         SmallVec<Value, 8> args;
         bool changed = false, known = true;
         for (Value a : e.args()) {
-            const Value x = written(a);
+            const Value x = written(a, facts);
             if (x.nil() && !a.nil()) {
                 known = false;
                 break;
@@ -905,20 +952,20 @@ private:
             r = !changed      ? e
                 : e.is_list() ? mk_list(args.span(), ListKind(e.node()->op))
                               : alg::apply(e.op(), args.span());
-            if (r.is(Op::MEM, 1)) r = word_before(r);
+            if (r.is(Op::MEM, 1)) r = word_before(r, facts);
         }
-        written_.put(e, r);
+        written_.put(key, r);
         return r;
     }
     // a read of memory after the write, at a place read before it
-    Value word_before(Value read) const {
+    Value word_before(Value read, const alg::Facts* facts) const {
         const Value q = read[0], w = write_[0];
         if (!q.is(Op::RANGE, 2)) return Value();
-        if (overlaps(w, q) == Tri::False || (floors_ && mem::overlaps(w, q, floors_) == Tri::False)) return read;
+        if (overlaps(w, q) == Tri::False || (facts && mem::overlaps(w, q, facts) == Tri::False)) return read;
         if (!q[1].is_small() || q[1].small_val() <= 0 || q[1].small_val() > 32) return Value();
-        if (mem::contains(w, q, floors_) != Tri::True) return Value();
+        if (mem::contains(w, q, facts) != Tri::True) return Value();
         const Value from = alg::sub(q[0], w[0]);
-        const auto b = mem::slice(mem::sized(w[1], write_[1]), from, alg::add(from, q[1]), floors_);
+        const auto b = mem::slice(mem::sized(w[1], write_[1]), from, alg::add(from, q[1]), facts);
         if (!b) return Value();
         const auto x = mem::as_word(*b);
         return x ? *x : Value();
@@ -1019,7 +1066,13 @@ private:
         }
         return Value();
     }
+    // what t is at least there: its floor, or (r12) what it is wherever the
+    // trace reads it
     static Value floor_of(Value t, const alg::Facts& f) {
+        const Value here = floor_at(t, f);
+        return here.nil() ? alg::near_value(t) : here;
+    }
+    static Value floor_at(Value t, const alg::Facts& f) {
         if (!f.any_floor()) return Value();
         if (t.is_name()) return alg::var_floor_key(t) ? f.floor_of(t) : Value();
         if (!t.is(Op::MEM, 1) || !t[0].is(Op::RANGE, 2) || t[0][1] != Value::small(32)) return Value();
@@ -1042,7 +1095,7 @@ private:
     Value write_;                  // the write of memory the line is
     Value line_;  // (NIL: a loop's iterations, its setvars - nothing remembered)
     u64 point_ = 0;
-    Memo<Value, Value> exact_, written_;
+    Memo<Key2, Value> exact_, written_;  // (by the expression and the facts)
     struct Was {
         u64 was;
         Conditions is;
@@ -1472,11 +1525,13 @@ void LiveMemory::before(Value line, const Known& known) {
         if (!at) at.emplace(line, s, floors, point);
         LiveRange x = r;
         x.cause = nullptr;
+        alg::Facts when;
+        if (!at->conditions(r.when, known.zero, when)) return Said{};
         if (at->exact(r.start) != r.start || (!r.len.nil() && at->exact(r.len) != r.len)) {
             if (!after) after = floors ? floor_transfer(*floors, line) : alg::Facts{};
-            x = (*at)(x, *after, "a line moves it", line);
+            x = (*at)(x, *after, "a line moves it", line, when);
         }
-        if (!at->conditions(r.when, known.zero, x.when)) return Said{};
+        x.when = when;
         describe(x);
         x = zeroed(x, known.zero);
         describe(x);

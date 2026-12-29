@@ -48,7 +48,9 @@
 //   SW(loc, i)            loc.words[i]: the word i of the data of the array at
 //                         loc, whatever its elements - a slot several are packed
 //                         in, copied or cleared whole; one of an element's -; of
-//                         the struct at loc (a range of its slots)
+//                         the struct at loc (a range of its slots); of a slot
+//                         no variable is at (SR: a pointer's), its data as an
+//                         array's or a string's
 //   SLOT_OF(loc)          loc.slot, a word: the slot loc is at (bit 0) - what a
 //                         variable is set to that the accesses take for one,
 //                         `_24 = stor3[_param1].slot`, then stor[_24].field_160
@@ -275,7 +277,7 @@ struct Place {
 //              packed (w = packed_width(elem) < 256, per = 256 / w): start + i / per,
 //              bit w * (i % per); else start + i * stride, bit 0; type elem
 //   SW(base, i): start + word(i), start an Array's or a Fixed's as above, a
-//              Struct's slot; no type
+//              Struct's slot; of no type: an Array's; no type
 // (all mod 2^256)
 Place locate(const StorageLayout& layout, Value loc, Eval& eval);
 

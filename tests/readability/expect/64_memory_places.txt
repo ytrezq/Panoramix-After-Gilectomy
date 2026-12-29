@@ -1,0 +1,39 @@
+# (Switched off for now with the least values - simplify/internal.hpp RunFlags::least_values -: the
+# lines below are theirs, on again with them.)
+# Round 12, package 4: where pointers point (docs/alloc-floor.md, "The least values of a function";
+# simplify/bounds.cpp, checked_words.cpp; tests/r12_pointer_invariant_test.cpp).
+#
+# A loop that writes an array through a struct's field, `mem[mem[p + 512] + 32 * idx + 32] = x`, and
+# allocates at each turn: past it the word at 64 was any word, and an error built at it a revert of
+# raw memory - 136 in c00005's three settlement functions. The pointer is at least what the
+# function's first allocations are, wherever it is read: the write through it leaves the word at 64,
+# and the revert reads its selector.
+#off c00005 unknown21457897 most:0 ^revert with memory
+#off c00005 unknown2bfb780c most:0 ^revert with memory
+#off c00005 unknown4af29ec4 most:0 ^revert with memory
+#off c00005 unknown21457897 least:4 ^revert with 0x89560ca1$
+#off c00005 unknown2bfb780c least:5 ^revert with 0x89560ca1$
+#off c00005 unknown4af29ec4 least:4 ^revert with 0x89560ca1$
+
+# The words a function writes itself and reads back through its pointers, known at the read: what the
+# text no longer has is what no run gets to, or what nothing reads (each proven where it was lost).
+#
+# A path of 43 bytes, `abi.encodePacked` of two addresses and a fee, then decoded: the lengths the
+# decoding checks are the constant written, no check fails (SwapRouter.exactInputSingle's bytes in
+# exactInput's first turn).
+#off repo_UniV3SwapRouter exactInput lacks 'toAddress_outOfBounds'
+#off repo_UniV3SwapRouter exactInput lacks 'toUint24_outOfBounds'
+#off uniswa314_SwapRouter exactInput lacks 'toAddress_outOfBounds'
+#off uniswa314_SwapRouter exactInput lacks 'toUint24_outOfBounds'
+# propose() with arrays of one element each, built just before: `targets.length != 1` is never true.
+#off c00022 createElection lacks 'Governor: invalid proposal length'
+# BytesLib.slice(path, 23, path.length - 23): `length + 31 >= length` once the length is known to be
+# past 23 - the test before it.
+#off c00161 unknown1bfbcc41 lacks 'slice_overflow'
+#off c00161 unknown934fcedf lacks 'slice_overflow'
+#off c00161 unknown988a23e9 lacks 'slice_overflow'
+#off c00161 unknownec006cc1 lacks 'slice_overflow'
+#off c01014 unknown1bfbcc41 lacks 'slice_overflow'
+#off c01014 unknown934fcedf lacks 'slice_overflow'
+#off c01014 unknown988a23e9 lacks 'slice_overflow'
+#off c01014 unknownec006cc1 lacks 'slice_overflow'

@@ -59,8 +59,16 @@ public:
     explicit Held(std::span<const Value> traces);
 
     // t with its accesses' slots tagged - but where one of the variables
-    // `raw` is one: it stays (keys.hpp's memory_slots)
-    Value tagged(Value t, const MemoSet<Value>* raw = nullptr);
+    // `raw` is one: it stays (keys.hpp's memory_slots). marks: t has slots
+    // marked among its values, LOC(slot) (keys.hpp's carry_keys): those too
+    Value tagged(Value t, const MemoSet<Value>* raw = nullptr, bool marks = false);
+    // A function's tagged trace with the hashes and the sums its variables
+    // `slots` are set to, the numbers those of `numbers` are, marked as the
+    // slots they are: LOC(slot), tagged with what the variables in it hold
+    // there. (Its tags are new ones: count() before and after.)
+    Value marked(Value t, const MemoSet<Value>& slots, const MemoSet<Value>& numbers, const MemoSet<Value>* raw = nullptr);
+    // the names the traces have by now, all under `next`: no later tag's
+    void past(u32 next);
     // v with each tag as the variable it stands for
     Value untagged(Value v);
 
@@ -102,8 +110,11 @@ private:
     Value make_tag(const Fact& f);
     const Fact* fact(const Facts& env, Value var) const noexcept;
 
+    Value start(Value trace, const MemoSet<Value>* raw);
     Value walk(Value trace, Facts& env);
     Value line(Value l, Facts& env);
+    Value mark(Value set, const Facts& env);
+    Value mark_all(Value sets, const Facts& env);
     Value exp(Value e, const Facts& env, Memo<Value, Value>& memo);
     Value slot(Value e, const Facts& env);
     Value part(Value p, const Facts& env);
@@ -113,6 +124,8 @@ private:
 
     u32 first_ = 0;  // the first tag's id
     const MemoSet<Value>* raw_ = nullptr;  // the variables of this trace that stay
+    bool marks_ = false;                   // this trace has slots marked among its values
+    const MemoSet<Value>*slots_ = nullptr, *numbers_ = nullptr;  // marked()'s variables
     std::vector<Tag> tags_;
     Memo<Key2, u32> index_;  // (variable, value) -> its tag's index + 1
     Memo<Value, Value> untagged_;

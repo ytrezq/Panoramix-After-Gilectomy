@@ -340,6 +340,7 @@ private:
     Word slot_count(ExprId range);
     void assign_word_by_word(const Stmt& s);
     void assign_storage_range(const Stmt& s);
+    void assign_bytes(const Stmt& s);
     void call_stmt(const Stmt& s);
     void create_stmt(const Stmt& s);
     void precompiled(const Stmt& s);
@@ -1166,6 +1167,9 @@ Loc Run::loc(ExprId e)
     case Op::length:
     {
         const Loc l = loc(kid(e, 0));
+        // (at a slot no variable is at, stor[_3].length: a string's or a bytes', decoded - a list's there is the word, stor[_3])
+        if (l.type == none && l.bit == 0 && !l.bytes_length)
+            return {l.slot, 0, 256, none, true};
         if (l.type == none)
             throw Unsup{Unsupported::storage_path};
         const auto k = P.types[l.type].kind;
@@ -1179,8 +1183,11 @@ Loc Run::loc(ExprId e)
     {
         // the data of an array, a struct, as the slots they are: from the first on
         const Loc l = loc(kid(e, 0));
-        if (l.type == none || l.bit != 0 || l.bytes_length)
+        if (l.bit != 0 || l.bytes_length)
             throw Unsup{Unsupported::storage_path};
+        // (of a slot no variable is at, stor[_3].words[i]: the data of the array or the string there)
+        if (l.type == none)
+            return {keccak256(to_bytes(l.slot)), 0, 256, none, false};
         const auto k = P.types[l.type].kind;
         if (k != SType::array && k != SType::fixed && k != SType::struct_)
             throw Unsup{Unsupported::storage_path};
@@ -1551,6 +1558,26 @@ void Run::assign_word_by_word(const Stmt& s)
 
 // stor[slot len n] = data: the n slots from slot on set to the words of its
 // 32 n bytes (all made first); a number: its low 32 n bytes
+/// name[all] = 'abc': the value of a bytes or a string of the storage, of 1 to
+/// 31 bytes: its slot's word, them and twice as many
+void Run::assign_bytes(const Stmt& s)
+{
+    const ExprId base = kid(s.a, 0);
+    if (!storage_path(base))
+        throw Unsup{Unsupported::lvalue};
+    const Loc l = loc(base);
+    if (l.type == none || P.types[l.type].kind != SType::bytes)
+        throw Unsup{Unsupported::storage_path};
+    Bytes b;
+    data(std::span<const ExprId>(&s.b, 1), b);
+    if (b.empty() || b.size() > 31)
+        throw Unsup{Unsupported::bytes_encoding};
+    const auto twice = static_cast<std::uint8_t>(2 * b.size());
+    b.resize(32, 0);
+    b[31] = twice;
+    s_.sstore(l.slot, load_word(b, Word{0}));
+}
+
 void Run::assign_storage_range(const Stmt& s)
 {
     const Word slot = first_slot(s.a);
@@ -1714,6 +1741,8 @@ Run::Flow Run::exec(StmtId id)
             assign_memory(s);
         else if (op == Op::stor_range)
             assign_storage_range(s);
+        else if (op == Op::all)
+            assign_bytes(s);
         else if (op == Op::var && ex(s.b).op == Op::return_data_all)
             set_data(ex(s.a).aux, ret_);  // _2 = ext_call.return_data[all]: its bytes
         else

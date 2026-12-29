@@ -150,6 +150,8 @@ Paths relative to the repository's root.
       simplify.cpp          the driver: rounds, final passes, compaction
       exp.cpp, lines.cpp    simplify_exp's local rules; the line-level rules
       vars.cpp, mems.cpp, conds.cpp  cleanup_vars; cleanup_mems; cleanup_conds, min_ifs
+      bounds.{hpp,cpp}      the least values of a function (docs/alloc-floor.md)
+      array_fills.{hpp,cpp}  the arrays a loop fills, one element at each turn
       shared.cpp            a call, a log two paths share, printed in each
       internals.hpp, internals.cpp  what every call of an internal function has
       checked_words.cpp, copies.cpp  words checked first; reads in copies of a length no number
@@ -1070,8 +1072,12 @@ what it changes, its own numbered results among them, not an earlier
 call's: the free memory pointer moved by `ceil32(return_data.size)` of one
 call stays known past the next; backward, unread writes dropped: quickly in
 the rounds, exactly once they are done - "The writes nothing reads" below),
-changing nothing a msize read would see. `cleanup_conds` keeps up to 32 known
-conditions as facts and removes what they decide; the lines after a line
+changing nothing a msize read would see. `cleanup_conds` keeps up to 64 known
+conditions as facts and removes what they decide - and, however many come
+after it, a test that reads nothing but the calldata, the context and
+variables is decided where it is asked again (round 12, `Conds::Lasting`: `if
+not _546: revert` before each division by `_546`), until a line sets one of
+these; the lines after a line
 every path of which ends (a branch decided in its if's place, an if whose
 branches both end once simplified: the VM's join after it, reading
 variables set on no path left) are dropped. Python's `small_words`
@@ -1457,10 +1463,29 @@ byte go with the value, its bits now counted there as the split counts them.
 Round 12, package 4 (memory whose length or place is a sum of the words the
 contract is given: the copies of what a call returned read under the tests
 that give their size, the end of a string's copy, the bytes inside one, the
-words each position checks first; `tests/r12_symbolic_copies_test.cpp`,
-`tests/r12_calldata_copies_test.cpp`, `tests/r12_checked_words_test.cpp`,
-`tests/readability/expect/64_*.txt`):
+words each position checks first, what every pointer of a function is at least;
+`tests/r12_symbolic_copies_test.cpp`, `tests/r12_calldata_copies_test.cpp`,
+`tests/r12_checked_words_test.cpp`, `tests/r12_pointer_invariant_test.cpp`,
+`tests/r12_array_elements_test.cpp`, `tests/readability/expect/64_*.txt`):
 
+- **The least values of a function** (`bounds.cpp`, `docs/alloc-floor.md`):
+  what each variable a place comes from, and the word at each place such a
+  place comes from, is at least wherever it is read, by one induction over all
+  the assignments and all the writes of the trace; asked first in each
+  comparison of two places, before the floors and the conditions of the path.
+  A pointer whose floor a join lost is still at least what the function's
+  first allocation is, so the write through it leaves the word at 64, and what
+  the entry of the function wrote, as they are. A pointer the function took is
+  a word nothing changes from then on: the pointers its object's fields hold
+  are followed as the word at 64 is, and two objects are apart by what one is
+  at least past the other (`least_le`).
+- **Words told exactly, arrays of pointers** (`bounds.cpp`, `array_fills.cpp`,
+  `docs/alloc-floor.md`): a field that holds one word wherever it is read is
+  that word, a place told through it a place like the others; an element of an
+  array whose every element a loop gave an object of its own is at least what
+  each was given, where the tests of the path put its index below their
+  number. A write through either leaves the free pointer and what was
+  allocated before as they are.
 - **A join's words of the same values are one variable** (`vm/vm_rounds.cpp`
   `merge_at`): where two paths meet, each word of the stack they disagree on
   is a variable set on both. Two words whose values are the same on every
@@ -1951,8 +1976,15 @@ _33`, `_12 = s` - have one T, and such a SETVAR moves the key as it moved
 the slot. The hole is the longest key that qualifies, one read from the
 memory before any other; a key over 28 characters, over 20 when it reads the
 storage, or one read from the memory, is carried even where it could be
-written out - each access would repeat it. Only where slots read the variable in more lines than anything
-else does: those print its hash.
+written out - each access would repeat it.
+
+The lines that read X for something else than a slot - mostly the scratch word
+of the next hash, `mem[32] = _397` - are marked: `LOC(T[X])`, the same number.
+The analysis writes a mark as the place it is where it proves one, `mem[32] =
+stor6[_397].slot` (`FormRewrite`, `slot_place`), else as the hash. Each such
+line costs that name's length, and X stays where they cost more than its slots
+are worth (`drop_others`); an array's walk, whose end is compared with a hash,
+is priced by that hash.
 
 A variable that is a slot of one array's data each time it is set is the
 index of its element (`index_forms`): one that walks it, `t = keccak(2) + 3
@@ -1963,14 +1995,22 @@ raw, `stor[_24].field_160`, is a variable of elements of two mappings, or of
 one of two members of a struct - its slots a constant apart, no index in
 any -: a storage pointer in the source too. Where either word of the hash may
 be the slot - `keccak(0 . _8)`, `_8` itself a mapping's - both readings are
-tried: the one every value of the variable has is the one.
+tried: the one every value of the variable has is the one. At an access, `_8`
+is the slot when it is a place each time it is set and the hash it holds has
+its slot last, as `keccak(0 . _8)` has it then (`Values::slot_first`): the
+order comes from the code's own hashes, never from a language.
 
 What such a variable is set to is the slot of a place still, one on each
 path: `_24 = stor3[_param1].slot`, `_24 = stor4[_param1].slot`, and
 `stor[_24].field_160` where it is read (`SLOT_OF`, `slots_named`) - which
-mapping and which key, each proven to be at the slot. A number is one only
-where each of the variable's is a variable's slot and nothing is added to it:
-else it may be an index.
+mapping and which key, each proven to be at the slot. A variable such a pointer
+is a copy of is one too. The slot is marked at the line that sets it, with what
+the variables in it hold *there* (`Held::marked`: a walk of the function's
+trace, as for its accesses): `_291 = _39 + 2`, _39 the element's slot, is
+`_291 = proposalVotes[_param1].field_512.slot`; one line at two points may be
+two places. A number is one only where each of the variable's is a variable's
+slot, nothing is added to it and no other variable takes it: else it may be an
+index.
 
 A mapping at a slot a variable holds - `votes = kind ? _votes : _props`,
 that is `_2 = stor65.slot` or `stor7.slot`, and `keccak(user . _2)` - is no
@@ -2026,11 +2066,14 @@ word the code reads only whole, and puts at once each time, one value there
 and numbers in its other bits - a hash's 240 bits under a version -, is one
 variable (`one_word`), what the split took apart or-ed again (`regroup.cpp`:
 the parts cover the word, none reads the slot, so that one write of their or
-leaves what they left). A number put in a bytes' slot stays the parts its split
-made - `uint8(name) = 16`, `name.field_192 = 'ostiumLP'`, a short string and
-twice its length -, or is one word where a line writes the slot whole: cut at the
-bit that says which form it is, it is neither. A word, or a field of it, stored back as it is beside
-another store of the slot has no line. A word a variable holds for one of its fields - each use
+leaves what they left). A number put in the slot of a bytes or a string that is
+1 to 31 bytes as they are kept there - them, zeroes, twice as many in the last
+byte (`short_bytes`) - is those bytes, `name[all] = 'ostiumLP'`:
+`SET(SALL(name), bytes)`, the same word stored, the place proven as any other
+(`text_form`). Another number stays the parts its split made, or is one word
+where a line writes the slot whole: cut at the bit that says which form it is, it
+says nothing. A word, or a field of it, stored back as it is beside another store
+of the slot has no line. A word a variable holds for one of its fields - each use
 takes the same one, or tests it where it is, zero or not - is that field
 (`NarrowVars`); one held for several, each use within one variable of the
 slot, is a variable for each (`parts.cpp`): `_25 = stor[3]` with
@@ -2098,7 +2141,10 @@ the i-th slot of the data, whatever the type says is in it), and a range of
 them `stor11.words[i len n]`; so is an access of such a slot that takes no
 element's bits - a loop that copies an array eight elements at a time, a
 write under a mask that moves - and a range of a struct's slots, copied whole,
-`stor23[pid].words[0 len 3]`. A loop that writes slots up to an
+`stor23[pid].words[0 len 3]`. The data of a list, or a string, at a slot a
+variable holds, keccak(_149) + i, are so the words of what is there:
+`stor[_149].words[i]`, `stor[_149].words[0 len stor[_149]]` (`data_place`: the
+slot by definition, whatever `stor[_149]` is). A loop that writes slots up to an
 end - the rest of an array cleared, `for (p = first; p < end; ++p)` - makes
 max(first, end) - first of them, modulo 2^256 (`storage/ends.cpp`); with both
 slots of one array, `SLOTS_TO(first, end)` prints the two elements: `name[i
@@ -2125,8 +2171,8 @@ written whole).
 
 The accesses become the printer's forms - `SV(Name(STORVAR, i))`,
 `SI(base, key)`, `SL`, `SBL`, `SF(base, n)`, `SR(slot)` locations;
-`ST(size, loc, width)` reads, `SET` writes, `SALL(loc)` bytes - each
-checked: by `storage::locate`, which the trace machine runs too, the form
+`ST(size, loc, width)` reads, `SET` writes (of an `ST`, of an `SALL`),
+`SALL(loc)` bytes - each checked: by `storage::locate`, which the trace machine runs too, the form
 must denote the access's slot and bits for every value of what they are
 made of - proven (`storage/check.cpp`: both places as expressions, a hash
 of constant bytes computed, a hash's DATA operands flat, then the same
@@ -2302,11 +2348,21 @@ readability` fails when a text of either corpus misreads one or wasn't checked.
   may skip, the call is its plain arithmetic, as SafeMath's own pass writes it
   past a call that ran. An arm of a branchless select that may fail has a name
   whatever it saves: the text would skip it in a choice, and reads the name
-  there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). A
+  there (`_x if n % 2 else 10**18`, not `10**18 ^ (10**18 ^ x) * (n % 2)`). So
+  has a word by a truth value read twice, `x * c` - a product, or a sum the
+  algebra spread the flag over -: a choice by itself only, it stays the product
+  within a sum, a length (the difference a length is made of too), and its name
+  is set to the choice, `_x = _48 - 4 if not Mask(192, 64, _48 - 4) else 0`,
+  then `len _x + 132`; where a SafeMath call stands in it, which keeps it a
+  product anywhere, the call's name. A
   name one line reads in the end is its value there again. The trace is walked
-  until nothing is left to name, twelve times at most: what is part of a name
-  one walk gave, or holds it, is counted again in the next - where that name is
-  read, no further: each scope has its own names in the first walk, however
+  until a walk changes nothing, twelve times at most - a variable that reads as
+  another's name makes the next one's word a third's: a chain of flags computed
+  again is the first chain's -: what is part of a name one walk gave, or holds
+  it, is counted again in the next, and a part of what waits so, worth less
+  than it, waits with it (a member's place, `_param3 + cd[idx] + cd[_param3 +
+  36] + _7 + 36`, is one name and a number, not three words) - where that name
+  is read, no further: each scope has its own names in the first walk, however
   many there are. A name lasts to the line that may change what it is made of:
   a summary of effects lists 32 variables, so a long if, a long loop is asked
   for all those it sets. An ast with a label left in it - a loop that is no
@@ -2397,9 +2453,24 @@ a`, a condition or its quotient held in variables only the check reads; a
 product's check without its `a != 0`, where the path says a isn't 0. The
 result is found the same way, a part of a longer sum too (`a * b + 2^255`
 spread over a's terms), and by its operands' own variables once a line changed
-what they were read from (`_105 = stor5` before a call, `a * _105` after it).
+what they were read from (`_105 = stor5` before a call, `a * _105` after it);
+by a truth value the algebra spread over a sum's terms (`c * (10**18 - r)`
+where the text had `10**18 * c - 10**11 * c * x`). A product by 2^k divided
+back is the low 256 - k bits of the operand, `n != Mask(255, 0, 0, n)`, as the
+algebra writes it.
 Exact: the same condition is tested at the same place in the same state, with
 the same data where it fails, the calls standing in it evaluated as they were.
+A call standing in a read that the check's line doesn't evaluate goes with the
+read where it ran before the line on every way to it, nothing changed since: it
+gives the word it gave, and fails in no run (`_166 = SafeMath.div(_62, _61)`
+tested first, then _166 * _47 checked, the event's data `_166 * _47 / _45`
+evaluating the division again); the check's own operand is that call then.
+The checks left are looked at once more by the words read from memory, and by
+what two variables hold of one value for a time (`Words`, deep: `_209 = mem[a]`,
+the check on `_211 = mem[a]`, the memory written since: `_211` is `_209`
+wherever it is read, set to the same word with nothing between that could
+change it, neither set again) - only those left: a word opened to what it is
+made of is one more thing a line may change.
 A sum checked for each of its two terms (`x > x + 1`, then `1 > x + 1`) is
 checked once. One comparison, `x > y`, may be the check of three operations
 where y - x is a difference b itself: y - x, y - b whose result is x, x + b

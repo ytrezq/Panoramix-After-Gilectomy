@@ -580,6 +580,19 @@ struct Machine::Impl {
     // SET(ST(size, loc, width), v): the bits [bit, bit + size) of loc's slot
     // set to the low `size` bits of v, the others kept
     void set_line(Value target, Value v) {
+        if (target.is(Op::SALL, 1)) {
+            // (a bytes' value of 1 to 31 bytes: its slot's word)
+            const storage::Place p = place(target[0]);
+            if (p.length || p.bit != 0) bug("a SET of the bytes of no slot: " + show(cur_line));
+            Bytes b;
+            evb(v, b);
+            if (b.empty() || b.size() > 31) bug("a SET of so many bytes: " + show(cur_line));
+            const u8 twice = u8(2 * b.size());
+            b.resize(32, 0);
+            b[31] = twice;
+            host->sstore(p.slot, Word256::from_be(b));
+            return;
+        }
         if (!target.is(Op::ST, 3)) bug("SET of something else than an ST: " + show(cur_line));
         const i64 size = field(target[0]);
         const storage::Place p = place(target[1]);
