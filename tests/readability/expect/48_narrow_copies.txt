@@ -10,7 +10,6 @@ uniswa410_PoolTest unknownef87a6ec has revert with 0x14002113
 uniswa410_PoolTest unknownef87a6ec has revert with 0x7c9c6e8f
 uniswa410_PoolTest unknownef87a6ec has revert with 0x96206246
 uniswa410_PoolTest unknownef87a6ec has revert with 0xb8e3c385
-uniswa410_PoolTest unknownef87a6ec has revert with 0xd4d8f3e6
 uniswa410_PoolTest unknownef87a6ec has revert with InvalidPrice\(
 # The four errors of Pool.modifyLiquidity's checks the old (cut) texts showed are dead paths here (proven.txt,
 # r6 48): test_fuzz_swap calls test_modifyLiquidity with ModifyLiquidityParams({tickLower: -120, tickUpper:
@@ -23,3 +22,6 @@ uniswa410_PoolTest unknownef87a6ec lacks 0xc4433ed5
 uniswa410_PoolTest unknownef87a6ec lacks 0xd5e2f7ab
 uniswa410_PoolTest unknownef87a6ec lacks 0x1ad777f8
 uniswa410_PoolTest unknownef87a6ec lacks 0xaefeb924
+# (r12: and the tick spacing, 60, once the memory writes between are known - the text wrote `mem[_6 + 1280]`:
+# flipTick's `tick % tickSpacing != 0` is false for -120 and 120, TickMisaligned (0xd4d8f3e6) never reverts)
+uniswa410_PoolTest unknownef87a6ec lacks 0xd4d8f3e6

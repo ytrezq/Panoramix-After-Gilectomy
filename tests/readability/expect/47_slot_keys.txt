@@ -6,10 +6,11 @@
 # (r6 48: most:6 - the last dispatch's key, `mem[0] = mem[p + 672 len 4] << 224` and its hash, at p =
 # `_252 + 672` where p was the sum `ceil32(cd[..]) + ceil32(cd[..])`: nested brackets this pattern didn't
 # enter, the same two slices - 7 lines hold one in both texts, brackets counted; expect/48_artifacts.txt)
-0x032_Exchange fillOrder has ^if not assetProxy\[_\d+\]:$
-0x032_Exchange fillOrder most:6 \bmem\[[^\[\]]* len 4\] << 224
-0x032_Exchange fillOrKillOrder has ^if not assetProxy\[_\d+\]:$
-0x032_Exchange fillOrKillOrder most:6 \bmem\[[^\[\]]* len 4\] << 224
+# (r12: the scratch word's write is gone, which nothing reads: one line reads each key, the mapping's)
+0x032_Exchange fillOrder has ^if not assetProxy\[(_\d+|mem\[.* len 4\] << 224)\]:$
+0x032_Exchange fillOrder most:4 \bmem\[.* len 4\] << 224
+0x032_Exchange fillOrKillOrder has ^if not assetProxy\[(_\d+|mem\[.* len 4\] << 224)\]:$
+0x032_Exchange fillOrKillOrder most:4 \bmem\[.* len 4\] << 224
 # c00760: the EIP-712 struct hash of three calldata words (resolved where the old text read raw memory)
 # keys stor23, stor24 and stor27's mapping: its name in the slots - written once, in its name's line
 # (r12: and so are the three words)

@@ -143,6 +143,7 @@ Value truth(Value cond) {
         break;
     }
     if (cond.is(Op::ADD, 2) && cond[0].is_int()) return alg::iszero(equals(cond[1], cond[0]));
+    if (auto eq = fields_eq(cond)) return alg::iszero(*eq);
     if (auto eq = difference_eq(cond)) return alg::iszero(*eq);
     if (cond.is(Op::XOR, 2)) return alg::iszero(alg::cmp(Op::EQ, cond[0], cond[1]));
     return alg::truth(cond);
@@ -260,7 +261,15 @@ private:
                 const EffectSummary& ls = loops::summary(line).cont_effects;
                 const alg::Facts in = floor_loop_inside(fl_, line);
                 fl_ = floor_loop(fl_, line);
+                const Value sets = bounded_sets(line[3]);
                 forget(ls, in);
+                if (const Value c = kept_read(line[0]) ? line[0] : bounded_expr(line[0], Pos::Word);
+                    c != line[0] || sets != line[3]) {
+                    const Value l2 = mk(Op::WHILE, c, line[1], line[2], sets);
+                    cx().pcs.inherit(l2, line);
+                    line = l2;
+                    changed = true;
+                }
                 Tri ev = kept_read(line[0]) ? Tri::None : decide(line[0]);
                 // the body: where the condition holds (and what the loop doesn't change)
                 const Saved saved = save();
@@ -292,6 +301,7 @@ private:
                 Value cond = truth(factors_decided(line[0]));
                 // (a condition whose memory read must stay: the if too)
                 const bool keep = kept_read(line[0]);
+                if (!keep) cond = truth(alg::apply_facts(cond, size_facts_));
                 Tri ev = keep ? Tri::None : decide(cond);
                 if (ev == Tri::True || ev == Tri::False) {
                     // the branch it takes, in its place (its lines walked here)
@@ -366,7 +376,7 @@ private:
                     line = z;
                     changed = true;
                 }
-            if (const Value d = decide_exprs(line); d != line) {
+            if (const Value d = bounded_exprs(decide_exprs(line)); d != line) {
                 cx().pcs.inherit(d, line);
                 line = d;
                 changed = true;
@@ -399,18 +409,21 @@ private:
     static constexpr usize kMaxLearned = 32;
     static constexpr usize kDrop = 8;
     struct Saved {
-        SmallVec<Value, 16> known, learned;
-        alg::Facts facts, floors;
+        SmallVec<Value, 16> known, learned, sizes;
+        alg::Facts facts, floors, size_facts;
     };
-    Saved save() const { return Saved{known_, learned_, facts_, fl_}; }
+    Saved save() const { return Saved{known_, learned_, sizes_, facts_, fl_, size_facts_}; }
     void restore(const Saved& s) {
         known_ = s.known;
         learned_ = s.learned;
+        sizes_ = s.sizes;
         facts_ = s.facts;
         fl_ = s.floors;
+        size_facts_ = s.size_facts;
     }
     void assume(Value cond) {
         if (cond.is_int()) return;
+        note_sizes(cond);
         known_.push_back(cond);
         if (known_.size() <= kMaxKnown) {
             facts_ = facts_.with_cond(cond);
@@ -443,6 +456,7 @@ private:
     }
     // (floors: those that hold where s's writes are - floors_through)
     void forget(const EffectSummary& s, const alg::Facts& floors = alg::Facts{}) {
+        forget_sizes(s);
         if (!s.writes || (known_.empty() && learned_.empty())) return;
         SmallVec<Value, 16> kept, kept_learned;
         for (Value c : known_)
@@ -589,6 +603,8 @@ private:
         known_ = s.known;
         learned_ = s.learned;
         facts_ = s.facts;
+        sizes_ = s.sizes;
+        size_facts_ = s.size_facts;
     }
     static bool has(const SmallVec<Value, 16>& l, Value f) { return std::find(l.begin(), l.end(), f) != l.end(); }
     // what holds where both branches end: a fact of one that the other has,
@@ -610,6 +626,59 @@ private:
         known_ = known;
         learned_ = learned;
         rebuild();
+        if (t.size_facts.identity() == e.size_facts.identity()) {
+            sizes_ = t.sizes;
+            size_facts_ = t.size_facts;
+        } else {
+            sizes_.clear();
+            for (Value f : t.sizes)
+                for (Value g : e.sizes)
+                    // (the least both say)
+                    if (g[0] == f[0]) sizes_.push_back(f == g ? f : mk(Op::GE, f[0], int_cmp(f[1], g[1]) < 0 ? f[1] : g[1]));
+            facts_of_sizes();
+        }
+    }
+
+    // ---- the sizes of what calls returned ----
+
+    // (r12) What the tests of the path say of return_data.size - at least so
+    // many bytes, or exactly so many -, one condition for each call, apart
+    // from the others and never dropped for their number: a line any number
+    // of tests past the check of a size is to have `min(32,
+    // return_data.size)` as 32 as the lines right after it have, the places
+    // of memory they name being the same ones.
+    void note_sizes(Value cond) {
+        for (const alg::CondBound& b : alg::cond_bounds(cond)) {
+            if (!b.x.is_leaf() || b.x.op() != Op::RETURNDATASIZE) continue;
+            const alg::Range r = b.range();
+            if (r.lo.sign() <= 0) continue;
+            const Value f = mk(r.lo == r.hi ? Op::EQ : Op::GE, b.x, r.lo.value());
+            bool there = false;
+            for (Value& g : sizes_)
+                if (g[0] == b.x) {
+                    there = true;
+                    if (g.is(Op::GE) && (f.is(Op::EQ) || int_cmp(g[1], f[1]) < 0)) g = f;
+                }
+            if (!there) sizes_.push_back(f);
+            facts_of_sizes();
+        }
+    }
+    void forget_sizes(const EffectSummary& s) {
+        if (sizes_.empty() || !(s.writes & S_CALLRES)) return;
+        SmallVec<Value, 16> kept;
+        if (!(s.writes_any & S_CALLRES) && !s.call_writes.nil())
+            for (Value f : sizes_) {
+                bool made = false;
+                for (Value id : s.call_writes.args()) made = made || (id.is_small() && id.small_val() == i64(f[0].leaf_n()));
+                if (!made) kept.push_back(f);
+            }
+        if (kept.size() == sizes_.size()) return;
+        sizes_ = kept;
+        facts_of_sizes();
+    }
+    void facts_of_sizes() {
+        size_facts_ = alg::Facts{};
+        for (Value f : sizes_) size_facts_ = size_facts_.with_cond(f);
     }
 
     // ---- what the facts decide in a line's expressions ----
@@ -747,6 +816,40 @@ private:
         }
         for (Value a : v.args()) left_in(a, seen, out);
     }
+    // (r12) A line with the minimums and maximums the sizes returned decide the
+    // operand they are - `min(192, return_data.size)` is 192 past the
+    // decoder's `require return_data.size >= 192` -, and such a size the path
+    // fixes that number, everywhere in it: in the places of memory too, which
+    // the memory pass's state has so past the same test (mems.cpp
+    // constrained: the pieces written before it) - so in every line: a loop's
+    // start values, its condition (with what holds at its head), what a
+    // CONTINUE sets; a word left in the old form is read at a place no piece
+    // is at. (An IF's test: trace, above.)
+    Value bounded_exprs(Value line) const {
+        if (sizes_.empty() || !line.is_expr() || line.is(Op::IF) || line.is(Op::MERGED_IF) || line.is(Op::WHILE) ||
+            line.is(Op::LOOP_PATH))
+            return line;
+        return map_line_exprs(line, [&](Value e, Pos pos) { return bounded_expr(e, pos); });
+    }
+    Value bounded_expr(Value e, Pos pos) const {
+        if (sizes_.empty()) return e;
+        const Value d = alg::apply_facts(e, size_facts_);
+        return d == e ? e : simplify_at(d, pos);
+    }
+    // setvars (a loop's start values), each as bounded_exprs
+    Value bounded_sets(Value sets) const {
+        if (sizes_.empty() || !sets.is_list()) return sets;
+        SmallVec<Value, 8> out;
+        bool changed = false;
+        for (Value x : sets.args()) {
+            Value y = x;
+            if (x.is(Op::SETVAR, 2))
+                if (const Value e = bounded_expr(x[1], Pos::Word); e != x[1]) y = mk(Op::SETVAR, x[0], e);
+            changed |= y != x;
+            out.push_back(y);
+        }
+        return changed ? mk_like(sets, out.span()) : sets;
+    }
     // (the parts of a line asked about at most: past them, the rest as it is)
     static constexpr u32 kMaxDecided = 256;
     // whether e reads one of the atoms (a field of a slot a learned write
@@ -801,7 +904,9 @@ private:
 
     SmallVec<Value, 16> known_;
     SmallVec<Value, 16> learned_;
+    SmallVec<Value, 16> sizes_;  // (note_sizes)
     alg::Facts facts_;
+    alg::Facts size_facts_;      // sizes_'
     alg::Facts fl_;      // the floors here (floors only)
     alg::Facts floors_;  // those before the trace
     // the products by a truth value in the lengths of ranges that the facts
@@ -818,6 +923,8 @@ Value conds_trace(Value trace) {
 }
 
 // ---- min_ifs ----------------------------------------------------------------------------
+
+Value replace_terms(Value e, std::span<const Value> from, std::span<const Value> to, Memo<Value, Value>& memo);
 
 Value min_trace(Value trace) {
     if (!trace.is_list()) return trace;
@@ -845,6 +952,15 @@ Value min_trace(Value trace) {
                     if (op == Op::GT || op == Op::GE) std::swap(a, b);
                     // v is x where a < b (a <= b), y where it isn't
                     if (x == a && y == b) r = mk(Op::SETVAR, t[0][0], alg::min({a, b}));
+                }
+                // (r12) v is x where c isn't 0, y where it is: x on both paths
+                // where x is y once c is 0 - `if not n: v = 0 else: v =
+                // ~(-1 >> 8 * n) & w`, `if not b: v = 0 else: v = a / b`
+                if (r.is(Op::IF, 3) && x.is_expr() && cond.is_expr() && !(x.has_flags(F_VOLATILE) || cond.has_flags(F_VOLATILE))) {
+                    const Value from[] = {cond}, to[] = {small(0)};
+                    Memo<Value, Value> memo;
+                    if (const Value z = replace_terms(x, from, to, memo); z != x && simplify_word(z) == y)
+                        r = mk(Op::SETVAR, t[0][0], x);
                 }
             }
         }
@@ -1104,15 +1220,36 @@ private:
         if (both_k.nil()) return Value();
         const Value as_aligned = rewrite(both_k, {k}, {a->n});
         const Value want = rewrite(own_written(aligned), {a->ceil, a->floor, a->mod}, {a->n, a->n, small(0)});
-        if (as_aligned.nil() || want.nil() || as_aligned != want) return Value();
+        if (as_aligned.nil() || want.nil()) return Value();
+        // (r12: a variable set to n % 2^b, 0 there, and to 2^b in the other
+        // arm - what the ends of the bytes are past floor32(n), a common
+        // term taken out of both - is ceil32(n) - floor32(n) on both paths)
+        SmallVec<Value, 4> over;  // (its SETVARs)
+        if (as_aligned != want) {
+            if (!as_aligned.is_list() || !want.is_list() || as_aligned.size() != want.size()) return Value();
+            for (u32 i = 0; i < want.size(); ++i) {
+                const Value x = as_aligned[i], y = want[i];
+                if (x == y) continue;
+                if (!x.is(Op::SETVAR, 2) || !y.is(Op::SETVAR, 2) || x[0] != y[0] || x[1] != small(a->unit) || y[1] != small(0) ||
+                    std::find(both_k.args().begin(), both_k.args().end(), x) == both_k.args().end())
+                    return Value();
+                over.push_back(x);
+            }
+        }
         // (not where the arms' variables are a place the free pointer is
         // set to: the end of bytes made a memory object of its own, the
         // base of what is allocated after it - its name stays, a merge
         // variable's, not its sum written in every position past it)
         for (Value x : other.args())
             if (x.is(Op::SETVAR, 2) && feeds_free_pointer(x[0])) return Value();
-        const Value both = rewrite(both_k, {k}, {a->ceil});
+        Value both = rewrite(both_k, {k}, {a->ceil});
         if (both.nil()) return Value();
+        if (!over.empty()) {
+            SmallVec<Value, 8> lines(both.args());
+            for (Value& l : lines)
+                if (std::find(over.begin(), over.end(), l) != over.end()) l = mk(Op::SETVAR, l[0], alg::sub(a->ceil, a->floor));
+            both = mk_trace(lines.span());
+        }
         for (Value x : both.args()) cx().pcs.inherit(x, l);
         return both;
     }
@@ -1330,6 +1467,10 @@ private:
 // (`v - B`, B the range's start, one B for all), B a stable value (no read
 // of the state; its variables set once) that every value the variable is
 // set to has as a part (its terms, their coefficients: `B + d`).
+// (r12) - or B a merge variable as well, set right before v on every path that
+// sets v, and on no other: `_26 = 512`, `_28 = 580` on one, 480 and 548 on the
+// other. Wherever v is read, both are what one path set them to, and v - B is
+// the difference of the two values: `_28 = 68` on both, `mem[_26 len _28]`.
 class RebaseEnds {
 public:
     Value run(Value trace) {
@@ -1338,10 +1479,11 @@ public:
         for (auto& [raw, c] : cands_) {
             if (c.bad || c.ranges.empty() || c.values.size() < 2 || c.base.has_flags(F_VOLATILE)) continue;
             const Value v = c.var;
-            if (!stable(c.base)) continue;
+            const bool alone = stable(c.base);
+            if (!alone && !paired(c)) continue;
             const alg::Linear lb = alg::linear(c.base);
             bool ok = true;
-            for (Value val : c.values) {
+            for (Value val : alone ? std::span<const Value>(c.values) : std::span<const Value>()) {
                 const alg::Linear lr = alg::linear(alg::sub(val, c.base));
                 for (const alg::LinTerm& t : lb.terms)
                     if (!is_int(lr.coeff_of(t.term), 0)) ok = false;
@@ -1362,8 +1504,47 @@ private:
     struct Cand {
         Value var, base;
         std::vector<Value> values, ranges;
+        std::unordered_map<u64, Value> less;  // (paired: v's SETVARs, what v - B is there)
         bool bad = false;
     };
+    // (r12) c's base is a merge variable set right before v in each list that
+    // sets v - SETVARs between the two at most, of names neither value reads -
+    // and in no other: c.less, of each SETVAR of v
+    bool paired(Cand& c) {
+        const Value b = c.base, v = c.var;
+        if (!b.is_name(NameKind::TMP) || b == v || setvars(trace_, b) != setvars(trace_, v)) return false;
+        std::vector<Value> todo{trace_};
+        std::unordered_set<u64> seen;
+        while (!todo.empty()) {
+            const Value e = todo.back();
+            todo.pop_back();
+            if (!(e.is_expr() || e.is_list()) || !e.has_flags(F_VAR) || !seen.insert(e.raw()).second) continue;
+            poll();
+            for (Value a : e.args()) todo.push_back(a);
+            if (!e.is_list()) continue;
+            u32 at = 0, sets_b = 0, sets_v = 0;  // (at: b's SETVAR, + 1)
+            for (u32 i = 0; i < e.size(); ++i) {
+                const Value l = e[i];
+                if (!l.is(Op::SETVAR, 2)) {
+                    at = 0;
+                } else if (l[0] == b) {
+                    at = i + 1;
+                    ++sets_b;
+                } else if (l[0] == v) {
+                    if (!at || ++sets_v > 1) return false;
+                    const Value from = e[at - 1][1], to = l[1];
+                    for (u32 k = at; k < i; ++k)
+                        if (count(from, e[k][0], Value()) || count(to, e[k][0], Value())) return false;
+                    const Value d = count(to, b, Value()) ? alg::sub(to, b) : alg::sub(to, from);
+                    if (count(d, b, Value())) return false;
+                    const auto [it, fresh] = c.less.try_emplace(l.raw(), d);
+                    if (!fresh && it->second != d) return false;
+                }
+            }
+            if (sets_b != sets_v) return false;
+        }
+        return !c.less.empty();
+    }
 
     void collect(Value trace) {
         std::vector<Value> todo{trace};
@@ -1436,7 +1617,9 @@ private:
         check_stack();
         Value r;
         if (e.is(Op::SETVAR, 2) && todo_.contains(e[0].raw())) {
-            r = mk(Op::SETVAR, e[0], alg::sub(e[1], todo_.at(e[0].raw())->base));
+            const Cand& c = *todo_.at(e[0].raw());
+            const auto it = c.less.find(e.raw());
+            r = mk(Op::SETVAR, e[0], it != c.less.end() ? it->second : alg::sub(e[1], c.base));
         } else if (e.is(Op::RANGE, 2) && e[1].has_flags(F_VAR) && ranged(e)) {
             r = mem::make_range(e[0], ranged(e)->var);
         } else {

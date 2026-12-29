@@ -42,6 +42,7 @@
 // fresh memory known at most limits::MAX_ZEROES_SIZE bytes at once.
 #pragma once
 
+#include <functional>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -230,6 +231,22 @@ Value range_end(Value r);
 // or one ends before the other starts), None when it depends (python
 // range_overlaps' "may overlap" is `!= Tri::False`).
 Tri overlaps(Value r1, Value r2, const alg::Facts* facts = nullptr);
+// a <= b, positions in memory: what these comparisons are made of (with the
+// facts' floors, Top::Memory)
+Tri at_most(Value a, Value b, const alg::Facts* facts = nullptr);
+// A place v as a base and a number of bytes past it, 0 to 2^40: v itself the base
+// where it has no such number. NIL base: none that is steady (alg::steady) -
+// what the comparisons say of two places without facts depends on their
+// difference alone only where both have one.
+struct Place {
+    Value v, base;
+    i64 at = 0;
+};
+Place place(Value v);
+// Nothing orders a and b, whatever their variables: pos_le says neither a <= b
+// nor b <= a, nor a contrary of those - answered at once for the places of two
+// bases asked before nearer and further. (false where a base is NIL.)
+bool unordered(const Place& a, const Place& b);
 // Every byte of inner is a byte of outer (python range_contains): True for
 // sure (inner empty, or within outer), False when a byte of inner is outside
 // outer for sure, None when it depends.
@@ -391,7 +408,10 @@ public:
     // and the constant bytes at constant places that pieces of both hold
     // alike (a piece one path cut: what's left of it); fresh when both are,
     // the written ranges of both
-    void meet(const MemState& other);
+    // (path, r12: what holds where each path ends - this one's, or the
+    // other's -, the tests it is past with the floors; asked only where they
+    // may decide something: ended_by)
+    void meet(const MemState& other, const std::function<const alg::Facts&(bool ours)>& path = {});
 
     // (r8) Where two paths meet, before meet: the words - 32 bytes at one
     // range, the same on both - each path holds with a value of its own,
@@ -439,6 +459,9 @@ private:
     static Value held(Value range, Value name);
     // (meet: the pairs of pieces at constant places compared at most)
     static constexpr usize kMaxMeetPairs = 4096;
+    // (r12, meet: the pieces of a length that is no number asked of the
+    // other path's state at most)
+    static constexpr u32 kMaxAlike = 32;
     // (r10) Two names of one value: `newer` was set to a read `older` held
     // (alias: nothing had changed it since) - `_1 = mem[64]` ... `_2 =
     // mem[64]`. One value until either is set again, whatever is written at

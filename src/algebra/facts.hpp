@@ -68,6 +68,11 @@ enum class Forget : u8 {
     Volatile,  // a call, a create, a loop's head: those mentioning any volatile read (F_VOLATILE)
 };
 
+// (r12) the index of the context's cells forgotten: the facts made from here
+// on are new cells, their bounds computed anew (what a condition says
+// depends on ranges.hpp's set_fixed_results). The lists already made stay.
+void forget_fact_cells();
+
 // what a memory fact keeps of a SETMEM's value: the word of a SIZED(n, v)
 // (its low n bytes are what was written), anything else as it is
 inline Value fact_value(Value v) { return v.is(Op::SIZED, 2) ? v[1] : v; }

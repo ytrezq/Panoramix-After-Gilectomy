@@ -256,10 +256,23 @@ EffectSummary expr_summary(Value v) {
             s = operands(v);
             add_place(s, false, S_TRANSIENT, v[0]);
             return s;
-        case Op::BALANCE:
         case Op::EXTCODESIZE:
         case Op::EXTCODEHASH:
         case Op::EXTCODE_BYTES:
+            // (r12) The code of the account that runs is the same as long as
+            // this call does: an account's code is set once, when its
+            // constructor ends - which this call is within, if it runs
+            // before -, a destroyed one's goes at the end of the transaction,
+            // a delegation (EIP-7702) is set before the first call. A clone
+            // reads its arguments from it, `ext_code.size(this.address) - 45`
+            // bytes: a length, and the places after it, no call changes.
+            if (v[0].is_leaf() && v[0].op() == Op::ADDRESS) {
+                s = operands(v);
+                s.reads |= S_CTX;
+                return s;
+            }
+            [[fallthrough]];
+        case Op::BALANCE:
             s = operands(v);
             s.reads |= S_ACCOUNT;
             return s;
@@ -602,7 +615,7 @@ Tri slots_may_alias(Value a, Value b) {
 // as their floors plus d >= 0)
 bool mem_may_overlap(Value w, Value r, const alg::Facts* facts) {
     if (overlaps(w, r) == Tri::False) return false;
-    if (!facts || !facts->any_floor()) return true;
+    if (!facts || facts->empty()) return true;
     return mem::overlaps(w, r, facts) != Tri::False;
 }
 
@@ -732,7 +745,7 @@ bool changes(const EffectSummary& w, const EffectSummary& r) {
 }
 
 bool changes(const EffectSummary& w, const EffectSummary& r, const alg::Facts* facts) {
-    if (!facts || !facts->any_floor()) return changes(w, r);
+    if (!facts || facts->empty()) return changes(w, r);
     return classes_meet(w.writes, w.writes_any, true, w, r.reads, r.reads_any, false, r, facts);
 }
 

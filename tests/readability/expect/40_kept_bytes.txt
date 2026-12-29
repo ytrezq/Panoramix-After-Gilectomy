@@ -5,4 +5,5 @@
 # (accoun070_EntryPointSimulations unknown97b2dcb9's 0x0042dc53, partial_store 0 -> 1)
 accoun070_EntryPointSimulations unknown97b2dcb9 lacks len 28\] = 
 accoun070_EntryPointSimulations unknown97b2dcb9 lacks ^mem\[_\d+ \+ 33 len 3\] = 0x42dc53$
-accoun070_EntryPointSimulations unknown97b2dcb9 has ^mem\[_\d+ \+ 32 len 4\] = 0x0042dc53$
+# (r12: the buffer's start read again, `mem[64]`, once the pointer's move past it is gone)
+accoun070_EntryPointSimulations unknown97b2dcb9 has ^mem\[(_\d+|mem\[64\]) \+ 32 len 4\] = 0x0042dc53$

@@ -60,11 +60,24 @@ struct PosMemo final : ModuleState {
     // past it, asked again
     static constexpr usize kMaxKnown = usize(1) << 19;
     Memo<Key3, Tri> le_known, lt_known;
+    // (r12) the differences k - m for which neither a + k <= b + m nor its
+    // contrary is known without facts, a and b steady (alg::steady): from one
+    // to another, by a and b (le, lt), and those for which nor b + m <= a + k
+    // is (none)
+    struct Gap {
+        i64 from, to;
+    };
+    Memo<Key2, Gap> le_gap, lt_gap, none_gap;
+    Memo<Value, Place> places;
     void clear_caches() override {
         le.clear();
         lt.clear();
         le_known.clear();
         lt_known.clear();
+        le_gap.clear();
+        lt_gap.clear();
+        none_gap.clear();
+        places.clear();
     }
 };
 
@@ -78,6 +91,80 @@ Tri known_decision(Memo<Key3, Tri> PosMemo::*memo, Value a, Value b, const Facts
     const Tri t = decide();
     if (m.size() >= PosMemo::kMaxKnown) m.clear();
     m.put(k, t);
+    return t;
+}
+
+}  // namespace
+
+// (r12) `a + k <= b + m` is known the sooner the less k - m is, its contrary the
+// more: where neither is for two such differences, neither is between them
+// (alg::steady: what is said of the two sums is said of k - m alone). The words
+// of a buffer nothing places, each asked against those of another one, are
+// most of what the walks ask, and an answer that isn't there costs all the
+// ways to one: it is remembered for a and b, from the least difference it was
+// asked for to the largest; the second time for a kilobyte as well.
+Place place(Value v) {
+    static constexpr i64 kMost = i64(1) << 40;
+    if (v.nil()) return Place{};
+    if (v.is_small()) return v.small_val() >= 0 && v.small_val() <= kMost ? Place{v, kZero, v.small_val()} : Place{v, Value(), 0};
+    Memo<Value, Place>& places = cx().state<PosMemo>().places;
+    if (const Place* p = places.find(v)) return *p;
+    Place p{v, v, 0};
+    if (v.is(Op::ADD) && v.size() >= 2 && v[0].is_int()) {
+        const bool counts = v[0].is_small() && v[0].small_val() >= 0 && v[0].small_val() <= kMost;
+        p.base = counts ? alg::sub(v, v[0]) : Value();
+        p.at = counts ? v[0].small_val() : 0;
+    }
+    if (!p.base.nil() && !alg::steady(p.base, alg::memory_top())) p.base = Value();
+    cx().state<PosMemo>().places.put(v, p);
+    return p;
+}
+
+namespace {
+
+constexpr i64 kAround = 1024;  // (unless_open, unordered: what is probed)
+
+// p, n bytes further (NIL: said so it is no such sum)
+Place further(const Place& p, i64 n) {
+    const Place q = place(alg::add(p.v, small(n)));
+    return q.base == p.base && q.at == p.at + n ? q : Place{};
+}
+
+// undecided(p, q), asked where it isn't known to be so by the pairs of the
+// same bases asked before (memo): true from one difference of the two to another
+template <class F>
+bool between(Memo<Key2, PosMemo::Gap> PosMemo::*memo, const Place& p, const Place& q, F&& undecided) {
+    Memo<Key2, PosMemo::Gap>& gaps = cx().state<PosMemo>().*memo;
+    const Key2 key{p.base.raw(), q.base.raw()};
+    const i64 at = p.at - q.at;
+    const PosMemo::Gap* g = gaps.find(key);
+    PosMemo::Gap open = g ? *g : PosMemo::Gap{at, at};
+    if (g && open.from <= at && at <= open.to) return true;
+    if (!undecided(p, q)) return false;
+    open.from = std::min(open.from, at);
+    open.to = std::max(open.to, at);
+    // (asked a second time: the others of the two buffers will be)
+    if (g && open.to - open.from < kAround) {
+        const i64 up = open.from + kAround - at, down = at - open.to + kAround;
+        if (const Place x = further(p, up); !x.v.nil() && undecided(x, q)) open.to = at + up;
+        if (const Place x = further(q, down); !x.v.nil() && undecided(p, x)) open.from = at - down;
+    }
+    if (gaps.size() >= PosMemo::kMaxKnown) gaps.clear();
+    gaps.slot(key) = open;
+    return true;
+}
+
+// decide(a, b) without facts, not asked where it is known not to be known
+template <class F>
+Tri unless_open(Memo<Key2, PosMemo::Gap> PosMemo::*memo, Value a, Value b, F&& decide) {
+    const Place p = place(a), q = place(b);
+    if (p.base.nil() || q.base.nil() || p.base == q.base) return decide(a, b);
+    Tri t = Tri::None;
+    (void)between(memo, p, q, [&](const Place& x, const Place& y) {
+        const Tri is = decide(x.v, y.v);
+        if (x.v == a && y.v == b) t = is;
+        return is == Tri::None;
+    });
     return t;
 }
 
@@ -100,24 +187,26 @@ Tri pos_le_free(Value a, Value b) {
     if (auto x = nat(a))
         if (auto y = nat(b)) return tri(*x <= *y);
     if (a.nil()) return Tri::None;
-    PosMemo& m = cx().state<PosMemo>();
-    if (const Tri* t = m.le.find(key2(a, b))) return *t;
-    Tri t = alg::le(a, b, alg::memory_top(), nullptr);
-    t = t == Tri::Cannot ? Tri::None : t;
-    m.le.put(key2(a, b), t);
-    return t;
+    if (const Tri* t = cx().state<PosMemo>().le.find(key2(a, b))) return *t;
+    return unless_open(&PosMemo::le_gap, a, b, [](Value x, Value y) {
+        Tri t = alg::le(x, y, alg::memory_top(), nullptr);
+        t = t == Tri::Cannot ? Tri::None : t;
+        cx().state<PosMemo>().le.put(key2(x, y), t);
+        return t;
+    });
 }
 Tri pos_lt_free(Value a, Value b) {
     if (a == b) return Tri::False;
     if (auto x = nat(a))
         if (auto y = nat(b)) return tri(*x < *y);
     if (a.nil()) return Tri::None;
-    PosMemo& m = cx().state<PosMemo>();
-    if (const Tri* t = m.lt.find(key2(a, b))) return *t;
-    Tri t = alg::lt(a, b, alg::memory_top(), nullptr);
-    t = t == Tri::Cannot ? Tri::None : t;
-    m.lt.put(key2(a, b), t);
-    return t;
+    if (const Tri* t = cx().state<PosMemo>().lt.find(key2(a, b))) return *t;
+    return unless_open(&PosMemo::lt_gap, a, b, [](Value x, Value y) {
+        Tri t = alg::lt(x, y, alg::memory_top(), nullptr);
+        t = t == Tri::Cannot ? Tri::None : t;
+        cx().state<PosMemo>().lt.put(key2(x, y), t);
+        return t;
+    });
 }
 
 // (with floors: what holds whatever the words are is decided without them
@@ -149,6 +238,20 @@ Tri pos_lt(Value a, Value b, const Facts* f) {
 Tri is_empty(Value len, const Facts* f) {
     if (auto n = nat(len)) return tri(*n == 0);
     return alg::tri_not(pos_lt(kZero, len, f));
+}
+// n, a number of bytes, is 0: the difference asked as a test writes it, `not
+// ceil32(x) > x` for ceil32(x) - x
+bool none_of(Value n, const Facts* f) {
+    const alg::Linear l = alg::linear(n);
+    SmallVec<Value, 8> more, less;
+    const auto part = [&](Value k, Value term) {
+        const bool up = int_sign(k) >= 0;
+        const Value m = up ? k : int_neg(k);
+        (up ? more : less).push_back(term.nil() ? m : m == small(1) ? term : alg::mul(m, term));
+    };
+    part(l.constant, Value());
+    for (const alg::LinTerm& t : l.terms) part(t.coeff, t.term);
+    return pos_le(alg::add(more.span()), alg::add(less.span()), f) == Tri::True;
 }
 bool same_int(Value a, Value b) noexcept {
     if (a == b) return true;
@@ -1202,6 +1305,15 @@ Tri overlaps(Value r1, Value r2, const Facts* f) {
     return Tri::None;
 }
 
+Tri at_most(Value a, Value b, const Facts* f) { return pos_le(a, b, f); }
+
+bool unordered(const Place& a, const Place& b) {
+    if (a.base.nil() || b.base.nil() || a.base == b.base) return false;
+    return between(&PosMemo::none_gap, a, b, [](const Place& x, const Place& y) {
+        return pos_le_free(x.v, y.v) == Tri::None && pos_le_free(y.v, x.v) == Tri::None;
+    });
+}
+
 Tri contains(Value outer, Value inner, const Facts* f) {
     if (!is_range(outer) || !is_range(inner)) return Tri::None;
     if (outer == inner) return Tri::True;
@@ -1233,6 +1345,9 @@ SmallVec<Value, 2> survivors(Value read, Value write, const Facts* f) {
     SmallVec<Value, 2> all{read};
     if (!is_range(read) || !is_range(write)) return all;
     if (is_empty(read[1], f) == Tri::True) return {};
+    // (neither of the two is known to start first: the write is known to
+    // write neither all of the read nor one end of it - the answer below, at once)
+    if (pos_le(write[0], read[0], f) != Tri::True && pos_lt(read[0], write[0], f) != Tri::True) return all;
     if (overlaps(write, read, f) == Tri::False) return all;
     if (contains(write, read, f) == Tri::True) return {};
     // the write writes bytes for sure, where it's decided
@@ -1259,11 +1374,15 @@ namespace {
 // The parts of `piece` a write over `write` leaves as they were for sure
 // (python splits_mem's: knowledge kept, a subset - survivors is the
 // superset): the bytes before the write's start, and after its end when
-// that end is known; each where its bounds are decided.
+// that end is known; each where its bounds are decided. (r12) Those before
+// it may be none on some executions - the zeroes written past a string's
+// bytes, `mem[p + n] = 0`, up to the next buffer at p + ceil32(n): ceil32(n)
+// - n of them, 0 where n is a whole number of words - a piece of no bytes
+// there, which says nothing.
 SmallVec<Value, 2> untouched(Value piece, Value write, const Facts* f) {
     SmallVec<Value, 2> res;
     const Value sp = piece[0], ep = range_end(piece), sw = write[0], ew = range_end(write);
-    if (pos_lt(sp, sw, f) == Tri::True)
+    if (sp != sw && pos_le(sp, sw, f) == Tri::True)
         if (auto hi = pos_min(sw, ep, f)) res.push_back(make_range(sp, psub(*hi, sp)));
     if (pos_lt(ew, ep, f) == Tri::True)
         if (auto lo = pos_max(ew, sp, f)) res.push_back(make_range(*lo, psub(ep, *lo)));
@@ -1815,7 +1934,15 @@ std::optional<Value> MemState::read_as(Value range, bool* undecided, const Facts
     };
     SmallVec<Part, 8> parts;
     Value rn;  // (the read with the words the aliases name as their names, made once)
-    for (const Piece& p : pieces_) {
+    // (r12: those that may have no bytes last: one of these, its place among
+    // the others open, takes the place of none that has bytes for sure)
+    SmallVec<const Piece*, 32> order;
+    for (const Piece& p : pieces_)
+        if (p.range[1].is_int()) order.push_back(&p);
+    for (const Piece& p : pieces_)
+        if (!p.range[1].is_int()) order.push_back(&p);
+    for (const Piece* const q : order) {
+        const Piece& p = *q;
         poll();
         const Tri ov = overlaps(p.range, range, f);
         if (ov == Tri::False) continue;
@@ -1958,7 +2085,7 @@ std::optional<std::pair<i64, Value>> word_piece(const MemState::Piece& p) {
 
 }  // namespace
 
-void MemState::meet(const MemState& other) {
+void MemState::meet(const MemState& other, const std::function<const alg::Facts&(bool ours)>& path) {
     if (&other == this) return;
     // (the pieces each path has where a word at a constant address points
     // plus the same constant, the word different on the two paths: after
@@ -2057,7 +2184,88 @@ void MemState::meet(const MemState& other) {
         note(pieces(), other.pieces(), true);
         note(other.pieces(), pieces(), false);
     }
+    // (r12) A piece of one path, of a length that is no number, whose bytes
+    // the other path holds too in pieces of its own: the bytes copied from a
+    // string with the zeroes that fill its last word, and on the other path
+    // its bytes, then a word of zeroes written past them - an encoder's `if
+    // ceil32(n) > n: mem[p + n] = 0`. Both hold it: the piece stays, in the
+    // place of those within it.
+    SmallVec<Piece, 4> alike;
+    struct End {
+        Piece piece, of;  // (the bytes, and the other path's piece they end)
+    };
+    SmallVec<End, 4> ends;
+    {
+        MemoSet<Key2> mine;
+        for (const Piece& p : pieces_) mine.add(Key2{p.range.raw(), p.value.raw()});
+        u32 asked = 0;
+        auto held_by = [&](const MemState& a, const MemState& b, const MemoSet<Key2>& known) {
+            for (const Piece& p : a.pieces_) {
+                if (p.range[1].is_int() || known.contains(Key2{p.range.raw(), p.value.raw()})) continue;
+                if (++asked > kMaxAlike) return;
+                // (each state with what holds on its own path)
+                const std::optional<Value> v = b.read_as(p.range, nullptr, nullptr);
+                if (!v || *v != p.value) continue;
+                Piece c = p;
+                for (const Piece& q : b.pieces_) c.read = c.read || (q.read && overlaps(q.range, p.range, b.facts_) != Tri::False);
+                alike.push_back(c);
+            }
+        };
+        held_by(*this, other, theirs);
+        held_by(other, *this, mine);
+        // The zeroes one path wrote over the end of a piece the other path
+        // still holds whole, where these are no bytes on that other path: the
+        // same encoder's zeroes past a string's n bytes, what its source had
+        // past them unknown - the path that wrote none is the one where
+        // ceil32(n) is n. The ceil32(n) - n bytes at p + n are zeroes after
+        // the join, whichever path came to it.
+        auto ended_by = [&](const MemState& a, const MemState& b, const MemoSet<Key2>& known, const MemoSet<Key2>& ours) {
+            for (const Piece& p : a.pieces_) {
+                if (!(p.value.is(Op::SIZED, 2) && p.value[1] == kZero) || p.range[0].is_int() ||
+                    known.contains(Key2{p.range.raw(), p.value.raw()}))
+                    continue;
+                for (const Piece& q : b.pieces_) {
+                    if (q.range[1].is_int() || ours.contains(Key2{q.range.raw(), q.value.raw()})) continue;
+                    // (q's bytes from p's first on: some of p's on p's path,
+                    // none on the other)
+                    const Value n = psub(range_end(q.range), p.range[0]);
+                    if (n.is_int() || pos_le(kZero, n, a.facts_) != Tri::True || pos_le(n, p.range[1], a.facts_) != Tri::True) continue;
+                    if (++asked > kMaxAlike) return;
+                    const alg::Facts& there = path(&b == this);
+                    if (pos_le(kZero, n, &there) != Tri::True || !none_of(n, &there)) continue;
+                    ends.push_back({Piece{make_range(p.range[0], n), sized(n, kZero)}, q});
+                    ends.back().piece.read = p.read || q.read;
+                    break;
+                }
+            }
+        };
+        if (path) {
+            ended_by(*this, other, theirs, mine);
+            ended_by(other, *this, mine, theirs);
+        }
+    }
     std::erase_if(pieces_, [&](const Piece& p) { return !theirs.contains(Key2{p.range.raw(), p.value.raw()}); });
+    for (const Piece& c : alike) {
+        const auto within = [&](const Piece& p) {
+            return contains(c.range, p.range, facts_) == Tri::True && contains(c.range, p.range, other.facts_) == Tri::True;
+        };
+        const auto misses = [&](const Piece& p) {
+            return overlaps(p.range, c.range, facts_) == Tri::False && overlaps(p.range, c.range, other.facts_) == Tri::False;
+        };
+        bool apart = true;
+        for (const Piece& p : pieces_) apart = apart && (within(p) || misses(p));
+        if (!apart) continue;
+        std::erase_if(pieces_, within);
+        pieces_.push_back(c);
+    }
+    // (within the piece of its own path that was apart from its others, and no
+    // bytes on the other path: apart from what both kept, but for the piece
+    // it ends)
+    for (const auto& [e, q] : ends) {
+        bool apart = true;
+        for (const Piece& p : pieces_) apart = apart && !(p.range == q.range && p.value == q.value) && p.range[0] != e.range[0];
+        if (apart) pieces_.push_back(e);
+    }
     // (read on either path)
     {
         MemoSet<Key2> read;
