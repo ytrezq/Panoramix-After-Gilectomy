@@ -1193,6 +1193,11 @@ void Run::contract_phase()
                     if (!fn.trace.nil()) fn.trace = output::one_name(fn.trace);
                 } catch (const Error&) {
                 }
+                // ... what both arms of a test end with, once after it
+                try {
+                    if (!fn.trace.nil()) fn.trace = output::one_tail(fn.trace);
+                } catch (const Error&) {
+                }
                 // ... and a truth value named for the next line alone, in it
                 try {
                     const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};

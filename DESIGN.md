@@ -2405,6 +2405,16 @@ is given for the `return` right after it alone is returned so, `return _7 / 1000
 the result each arm of a function leaves where they met -, but a word of memory,
 whose name says that it is one.
 
+**What two arms end with** (round 12; `output/one_tail.cpp`, `one_tail`, before it).
+Two arms that meet again with a line or two to go are each followed to there (the
+vm's `kPastOne`), and set the same variables to the same values twice: the lines both
+arms of a test end with - the same nodes, which go on after them - are printed once,
+after it. So are lines alike but for what each end numbers for itself: the id of the
+call it makes, by which its success and what it returned are read, a loop's id and
+variables, a gas read, a name both give one value - paired one to one from the first
+line of the two ends on, and read nowhere else (c00418's `split`: the check before the
+call in one arm of a test alone, the call printed in both).
+
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 
 `safemath::rewrite` makes checked arithmetic calls of `def SafeMath:`

@@ -1,6 +1,7 @@
 // Round 12, package 7: a condition of several parts is one line (src/output/
 // one_read.cpp) - `require a or b` as the source has it, where each part was
-// named for the next line's test. Each ast runs before and after in the trace
+// named for the next line's test -, and what both arms of a test end with is
+// printed once (one_tail.cpp). Each ast runs before and after in the trace
 // machine; what keeps its name; random asts.
 #include "r8_support.hpp"
 
@@ -130,6 +131,76 @@ TEST_CASE("r12 reads: a line too wide keeps its name") {
     CHECK(lines > 3);
 }
 
+TEST_CASE("r12 tails: what both arms of a test end with is printed once") {
+    Fixture fx;
+    const auto once = [](const std::string& text) {
+        const Value t = V(text.c_str());
+        const Value u = output::one_tail(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        return output::print_trace(u);
+    };
+    // x differs, y doesn't, nor what is stored
+    CHECK(once("{(if (calldataload 4) {(setvar tmp1 5) (setvar tmp2 caller) (store 256 0 1 tmp2)} "
+               "{(setvar tmp1 7) (setvar tmp2 caller) (store 256 0 1 tmp2)}) (return tmp1)}") ==
+          "  if cd[4]:\n      _1 = 5\n  else:\n      _1 = 7\n  _2 = caller\n  stor[1] = _2\n  return _1\n");
+    // one arm nothing else, in an arm of another, in a loop
+    CHECK(once("{(if (calldataload 4) {(store 256 0 1 7)} {(if (calldataload 36) {(store 256 0 2 8) (store 256 0 1 7)} {(store 256 0 1 7)})}) (stop)}") ==
+          "  if not cd[4]:\n      if cd[36]:\n          stor[2] = 8\n  stor[1] = 7\n");
+    CHECK(count_op(output::one_tail(V("{(while (lt loop1 3) {(if (calldataload 4) {(store 256 0 loop1 9) (store 256 0 7 7)} {(store 256 0 7 7)}) "
+                                      "(continue loopid1 {(setvar loop1 (add 1 loop1))})} loopid1 {(setvar loop1 0)}) (stop)}")),
+                   Op::STORE) == 2);
+    // what ends both arms stays in each: the check reads as one
+    const std::string guard = "{(if (calldataload 4) {(revert 0)} {(store 256 0 1 7) (revert 0)})}";
+    CHECK(output::one_tail(V(guard.c_str())) == V(guard.c_str()));
+    // the same calls' numbers, another order: nothing in common at their ends
+    const std::string other = "{(if (calldataload 4) {(store 256 0 1 7) (store 256 0 2 8)} {(store 256 0 2 8) (store 256 0 1 7)}) (stop)}";
+    CHECK(output::one_tail(V(other.c_str())) == V(other.c_str()));
+}
+
+TEST_CASE("r12 tails: the same call at the end of both arms, its number its own in each") {
+    Fixture fx;
+    const auto once = [](const std::string& text) {
+        const Value t = V(text.c_str()), u = output::one_tail(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        return count_op(u, Op::CALL);
+    };
+    // target.f(); require(success); x = what it returned
+    const auto end = [](const std::string& id, const std::string& name, const std::string& target = "(calldataload 36)") {
+        return "(call " + id + " gas " + target + " 0 (sized 4 0x01020304) None) (if (iszero (call_success " + id + ")) {(revert (returndata_bytes " + id +
+               " 0 (returndatasize " + id + ")))} {}) (setvar " + name + " (returndata_bytes " + id + " 0 32)) ";
+    };
+    const auto arms = [](const std::string& t, const std::string& e, const std::string& after = "(return tmp5)") {
+        return "{(if (calldataload 4) {(store 256 0 1 7) " + t + "} {(store 256 0 1 8) " + e + "}) " + after + "}";
+    };
+    CHECK(once(arms(end("1", "tmp5"), end("2", "tmp5"))) == 1);
+    // the name each gives it, read in its own end alone
+    CHECK(once(arms(end("1", "tmp6") + "(setvar tmp5 (add 1 tmp6)) ", end("2", "tmp7") + "(setvar tmp5 (add 1 tmp7)) ")) == 1);
+    // read past the join, or set before the two ends
+    CHECK(once(arms(end("1", "tmp6"), end("2", "tmp7"), "(return tmp6)")) == 2);
+    CHECK(once(arms("(setvar tmp6 3) " + end("1", "tmp5", "tmp6"), "(setvar tmp7 9) " + end("2", "tmp5", "tmp7"))) == 2);
+    // what one of the two returned, told past the join
+    CHECK(once(arms(end("1", "tmp5"), end("2", "tmp5"), "(return (add tmp5 (returndatasize 1)))")) == 2);
+    // other arguments, another order of two calls
+    CHECK(once(arms(end("1", "tmp5"), end("2", "tmp5", "(calldataload 68)"))) == 2);
+    CHECK(once(arms(end("1", "tmp5") + end("3", "tmp5", "caller"), end("2", "tmp5", "caller") + end("4", "tmp5"))) == 4);
+    // two calls each, the second given what the first returned
+    CHECK(once(arms(end("1", "tmp6") + end("3", "tmp5", "tmp6"), end("2", "tmp7") + end("4", "tmp5", "tmp7"))) == 2);
+    CHECK(once(arms(end("1", "tmp6") + end("3", "tmp5", "tmp6"), end("2", "tmp7") + end("4", "tmp5", "(calldataload 36)"))) == 4);
+    // a loop each, its variables its own
+    const auto loop = [](const std::string& id, const std::string& v) {
+        return "(while (lt " + v + " 3) {(store 256 0 " + v + " 9) (continue loopid" + id + " {(setvar " + v + " (add 1 " + v + "))})} loopid" + id +
+               " {(setvar " + v + " 0)}) ";
+    };
+    const auto loops = [&](const std::string& text) {
+        const Value t = V(text.c_str()), u = output::one_tail(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        return count_op(u, Op::WHILE);
+    };
+    CHECK(loops(arms(loop("1", "loop1"), loop("2", "loop2"), "(stop)")) == 1);
+    CHECK(loops(arms(loop("1", "loop1") + "(setvar tmp5 loop1) ", loop("2", "loop2") + "(setvar tmp5 loop2) ")) == 1);
+    CHECK(loops(arms(loop("1", "loop1"), loop("2", "loop2") + "(setvar tmp5 loop2) ", "(stop)")) == 2);
+}
+
 TEST_CASE("r12 reads: random asts run as before") {
     Fixture fx;
     u32 before = 0, after = 0;
@@ -183,6 +254,9 @@ TEST_CASE("r12 reads: random asts run as before") {
         INFO(t);
         before += count_op(V(t.c_str()), Op::SETVAR);
         after += count_op(read_there(t), Op::SETVAR);
+        // (their tails too)
+        const Value was = V(t.c_str()), now = output::one_tail(was);
+        CHECK_MESSAGE(same_runs(was, now), dump_trace(was) << "\n->\n" << dump_trace(now));
     }
     CHECK(after < before);
 }

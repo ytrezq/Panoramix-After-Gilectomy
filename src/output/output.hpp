@@ -192,6 +192,9 @@ std::vector<Misread> misread_results(Value ast);
 // it, not `if c: y = b else: y = x`. Equivalent; the ast itself when there's
 // none. After name_results.
 Value one_name(Value ast);
+// (r12) the lines both arms of a test end with, once after it (one_tail.cpp).
+// Equivalent. After one_name.
+Value one_tail(Value ast);
 // (r12) a truth value a variable holds for one read, of the line after it, in
 // that line (one_read.cpp): `require a or b`, not `_5 = a or b` then `require
 // _5` - where it prints within the long line's width. Equivalent; the last
