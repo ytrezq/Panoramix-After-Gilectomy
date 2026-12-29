@@ -451,7 +451,15 @@ private:
         for (u32 round = 0; round < opts_.max_rounds && !timed_out(); ++round) {
             const Value old = trace;
             if (on(P_EXPS)) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
-            trace = settled(trace, ExplainStage::CleanupVariables);
+            // (once the writes nothing reads are gone, until neither changes. Not
+            // before: while the memory pass finds what the words are, a field of
+            // one is read of the word it finds, `address(return_data[0])` -
+            // simplified first it is a read of its bytes, `return_data[12 len 20]`)
+            const bool settle = run_flags().exact_writes;
+            if (settle)
+                trace = settled(trace, ExplainStage::CleanupVariables);
+            else if (on(P_VARS))
+                trace = step(pass(1, 1, trace, cleanup_vars), ExplainStage::CleanupVariables);
             // (r12: a copy with its first element, its last partial word - before
             // the lines after it read it in two pieces)
             if (on(P_LOOPS))
@@ -460,7 +468,7 @@ private:
             if (on(P_PRECOMPILED)) trace = step(pass(3, 3, trace, precompiled_results), ExplainStage::PrecompiledResults);
             if (on(P_MIN_IFS)) trace = step(pass(4, 4, trace, min_ifs), ExplainStage::Minimums);
             if (on(P_SPLIT)) trace = step(pass(5, 5, trace, split_lines), ExplainStage::SplitSetmemsStorages);
-            trace = settled(trace, ExplainStage::CleanupVars);
+            trace = settled(trace, ExplainStage::CleanupVars, settle ? 3 : 1);
             trace = step(kept(trace, cleanup_mul_1), ExplainStage::SimplifyExpressions);
             if (on(P_LENGTH))
                 trace = step(pass(6, 6, trace, replace_bytes_or_string_length), ExplainStage::ReplaceStorageWithLength);
@@ -515,12 +523,12 @@ private:
     }
 
     // (r12) The variables, then the expressions their values were put in, until
-    // these don't change (three times at most: the next round goes on): the
+    // these don't change (so many times at most: the next round goes on): the
     // passes after them - the memory's, the conditions', the loops' - are
     // most of a round's time, and one of them run on expressions yet to be
     // simplified is run once more, for nothing, on the simplified ones.
-    Value settled(Value trace, ExplainStage vars) {
-        for (int k = 0; k < 3; ++k) {
+    Value settled(Value trace, ExplainStage vars, int times = 3) {
+        for (int k = 0; k < times; ++k) {
             if (opts_.passes & P_VARS) trace = step(pass(1, 1, trace, cleanup_vars), vars);
             const Value was = trace;
             if (opts_.passes & P_EXPS) trace = step(pass(0, 0, trace, simplify_exps), ExplainStage::SimplifyExpressions);
