@@ -22,6 +22,123 @@ namespace {
 // a variable the lines set
 bool variable(Value v) { return v.is_name(NameKind::TMP) || v.is_name(NameKind::LOOP); }
 
+// ---- the values of the variables ----------------------------------------------------------
+
+// What the lines of a trace set each variable to, and what that says of it.
+class Values {
+public:
+    // held: the tags of the slots asked about (a tagged trace's)
+    Values(Value trace, const Held& held) : held_(held) { collect(trace); }
+
+    struct Sets {
+        std::vector<Value> values;
+        bool other = false;   // by a call too, a precompile: no value of ours
+        bool hashes = true;   // each of them a hash
+    };
+    const Sets* of(Value name) const {
+        const u32* k = at_.find(name);
+        return k ? &all_[*k - 1] : nullptr;
+    }
+    // a hash a slot of data is counted from: one, or a variable of hashes only
+    bool based(Value t) const {
+        if (t.is(Op::SHA3)) return true;
+        const Sets* s = variable(t) ? of(t) : nullptr;
+        return s && s->hashes && !s->other;
+    }
+    // whether a variable is a place of the storage each time it is set: a hash,
+    // a sum over one, such a variable (its own steps aside: `t = t + 2`)
+    bool place(Value name) const {
+        check_stack();
+        if (!held_.value(name).nil()) return held_.hashed(name);
+        if (const u8* p = places_.find(name)) return *p == 2;
+        // (one being looked at: none meanwhile)
+        places_.put(name, 1);
+        const Sets* s = of(name);
+        bool some = false, all = s && !s->other;
+        for (usize i = 0; all && i < s->values.size(); ++i) {
+            const Value v = s->values[i];
+            auto one = [&](Value t) { return t.is(Op::SHA3) || (variable(t) && t != name && place(t)); };
+            if (v == name || (v.is(Op::ADD) && std::ranges::count(v.args(), name))) continue;
+            some = all = v.is(Op::ADD) ? std::ranges::any_of(v.args(), one) : one(v);
+        }
+        places_.put(name, some && all ? 2 : 1);
+        return some && all;
+    }
+    // the order a place is hashed in - the slot first, or the key -, where the
+    // words of a hash it is counted from show it: one of them a number or a
+    // hash, the other neither
+    std::optional<bool> slot_first(Value e) const {
+        check_stack();
+        e = word(e);
+        if (variable(e)) {
+            if (const Value v = held_.value(e); !v.nil()) return slot_first(v);
+            if (const u8* o = orders_.find(e)) return *o ? std::optional<bool>(*o == 2) : std::nullopt;
+            orders_.put(e, 0);
+            std::optional<bool> r;
+            if (const Sets* s = of(e))
+                for (usize i = 0; !r && i < s->values.size(); ++i) r = slot_first(s->values[i]);
+            orders_.put(e, !r ? 0 : *r ? 2 : 1);
+            return r;
+        }
+        auto first_of = [&](std::span<const Value> parts) {
+            std::optional<bool> r;
+            for (usize i = 0; !r && i < parts.size(); ++i)
+                if (const Value w = word(parts[i]); w.is(Op::SHA3) || variable(w)) r = slot_first(w);
+            return r;
+        };
+        if (e.is(Op::ADD)) return first_of(e.args());
+        if (!e.is(Op::SHA3) || e.size() == 0) return std::nullopt;
+        const Value d = e.size() == 1 && e[0].is(Op::DATA) ? e[0] : e;
+        if (d.size() == 2) {
+            auto slot = [](Value p) { return is_word(p) && (word(p).is_int() || word(p).is(Op::SHA3)); };
+            if (slot(d[0]) != slot(d[1])) return slot(d[0]);
+        }
+        return first_of(d.args());
+    }
+
+private:
+    Sets& sets(Value name) {
+        bool ins = false;
+        u32& k = at_.slot(name, &ins);
+        if (ins) {
+            all_.emplace_back();
+            k = u32(all_.size());
+        }
+        return all_[k - 1];
+    }
+    void collect(Value v) {
+        check_stack();
+        if (v.is_list()) {
+            if (!collected_.add(v)) return;
+            poll();
+            for (Value l : v.args()) collect(l);
+            return;
+        }
+        if (!v.is_expr() || info(v.op()).sort != Sort::Line) return;
+        if (v.is(Op::SETVAR, 2)) {
+            Sets& s = sets(v[0]);
+            if (std::find(s.values.begin(), s.values.end(), v[1]) == s.values.end()) s.values.push_back(v[1]);
+            s.hashes = s.hashes && v[1].is(Op::SHA3);
+            return;
+        }
+        // (a call's results, a precompile's: no value of ours)
+        auto drop = [&](Value n) {
+            if (n.is_name()) sets(n).other = true;
+        };
+        if (v.is(Op::PRECOMPILED) && v.size() > 1) drop(v[1]);
+        if (const Value names = v.is(Op::INTERNAL) && v.size() > 2 ? v[2] : Value(); names.is_list())
+            for (Value n : names.args()) drop(n);
+        for (Value c : v.args())
+            if (c.is_list()) collect(c);
+    }
+
+    const Held& held_;
+    MemoSet<Value> collected_;
+    std::vector<Sets> all_;
+    Memo<Value, u32> at_;                 // a variable -> its index in all_ + 1
+    mutable Memo<Value, u8> places_, orders_;
+};
+
 // ---- the hashes of a slot ---------------------------------------------------------------
 
 // the word 32 bytes of a hash's data are: w of SIZED(32, w); 32 bytes of the
@@ -46,26 +163,28 @@ Value word_of(Value zeroes, Value bytes) {
 // the two words a mapping's element is hashed from, a key and a slot: the
 // slot the one that is a constant, a hash or a sum over one, the last first -
 // a variable otherwise; none of these, a word the function is given, whole: a
-// library's storage pointer. nullopt: not such a hash. (other: where either may
-// be the slot - keccak(0 . _8), _8 a mapping's in a mapping's element -, the
-// other reading)
+// library's storage pointer. A variable that is a place each time it is set
+// (vars: its values) is one as a hash is: beside a constant - keccak(0 . _8),
+// _8 a mapping's in a mapping's element -, the slot in the order of the hash
+// it holds. nullopt: not such a hash. (other: where either may be the slot,
+// the other reading)
 struct Element {
     Value data;          // the hash's parts (it, or its DATA)
     usize key, slot;     // their places in it
     usize keys = 1;      // the parts the key is of
     Value word;          // the key as a word
 };
-std::optional<Element> element_hash(Value e, bool other = false) {
+std::optional<Element> element_hash(Value e, const Values* vars = nullptr, bool other = false) {
     if (!e.is(Op::SHA3) || e.size() == 0) return std::nullopt;
     const Value d = e.size() == 1 && e[0].is(Op::DATA) ? e[0] : e;
-    auto slot = [](Value w) {
+    auto slot = [&](Value w) {
         if (!is_word(w)) return 0;
         w = word(w);
         if (w.is_int() || w.is(Op::SHA3)) return 2;
         if (w.is(Op::ADD))
             for (Value t : w.args())
                 if (t.is(Op::SHA3) || variable(t)) return 2;
-        return variable(w) ? 1 : 0;
+        return !variable(w) ? 0 : vars && vars->place(w) ? 2 : 1;
     };
     auto given = [](Value w) { return is_word(w) && (word(w).is_name(NameKind::PARAM) || word(w).is(Op::CALLDATALOAD)); };
     if (d.size() == 3) {
@@ -85,7 +204,14 @@ std::optional<Element> element_hash(Value e, bool other = false) {
         last = given(d[1]);
     }
     if (other ? last == 0 || first == 0 : last == 0 && first == 0) return std::nullopt;
-    return (last >= first) != other ? Element{d, 0, 1, 1, word_of(d[0])} : Element{d, 1, 0, 1, word_of(d[1])};
+    bool key_first = last >= first;
+    if (vars && first == 2 && last == 2)
+        for (const usize i : {usize(1), usize(0)})
+            if (const Value w = word(d[i]); variable(w)) {
+                key_first = !vars->slot_first(w).value_or(false);
+                break;
+            }
+    return key_first != other ? Element{d, 0, 1, 1, word_of(d[0])} : Element{d, 1, 0, 1, word_of(d[1])};
 }
 
 // the hash with `n` parts of its data from the one at `at` on as `part`
@@ -112,17 +238,17 @@ struct Form {
 // the forms of a place, the outermost key's first: a mapping's key, an
 // array's index, those of the slot it is hashed from (where either word of a
 // hash may be the slot, in both readings: the values of a variable show which)
-void forms_of(Value e, Value hole, std::vector<Form>& out) {
+void forms_of(Value e, Value hole, const Values& vars, std::vector<Form>& out) {
     check_stack();
     auto inside = [&](Value part, auto&& whole) {
         const usize n = out.size();
-        forms_of(part, hole, out);
+        forms_of(part, hole, vars, out);
         for (usize i = n; i < out.size(); ++i) out[i].form = whole(out[i].form);
     };
     if (e.is(Op::SHA3)) {
-        if (element_hash(e)) {
+        if (element_hash(e, &vars)) {
             for (const bool other : {false, true})
-                if (const auto h = element_hash(e, other)) {
+                if (const auto h = element_hash(e, &vars, other)) {
                     const usize n = out.size();
                     out.push_back(Form{with_part(e, h->key, mk(Op::SIZED, small(32), hole), h->keys), h->word});
                     const Value slot = h->data[h->slot];
@@ -241,75 +367,69 @@ bool long_key(Value key) {
 
 // ---- the trace --------------------------------------------------------------------------
 
-// the names in e as they are read: `slot`, in the slot of an access (a term
-// of it, the slot of a hash there), or in anything else
+// whether the value of a SETVAR is read as a slot: a place put in another
+// variable - that one's reads are the slot's
+bool place_set(Value v) { return v.is_name() || v.is(Op::SHA3) || v.is(Op::ADD); }
+
+// The parts of v, each with whether it is read as an access' slot - all of it,
+// a term of it, the slot of a hash there - or as anything else; slot: v is one
+// itself. (No SETVAR: its name is no part.) Given back: what they are the
+// parts of, v or the data of the hash it is.
+template <class F>
+Value each_part(Value v, bool slot, const Values& vars, F&& f) {
+    if (v.is_list()) {
+        for (Value c : v.args()) f(c, false);
+        return v;
+    }
+    auto parts = [&](Value of, auto&& is_slot) {
+        for (usize i = 0; i < of.size(); ++i) f(of[u32(i)], is_slot(i));
+        return of;
+    };
+    if (!slot) {
+        // (a range's first slot and its end; a slot marked among the values)
+        if (v.is(Op::SLOTS_TO, 2)) return parts(v, [](usize) { return true; });
+        const usize at = v.is(Op::STORAGE, 3) || v.is(Op::STORE, 4)                               ? 2
+                         : v.is(Op::STORAGE_RANGE) || v.is(Op::STORE_RANGE) || v.is(Op::LOC, 1) ? 0
+                                                                                                  : ~usize(0);
+        return parts(v, [&](usize i) { return i == at; });
+    }
+    if (is_word(v)) return parts(v, [](usize i) { return i == 1; });
+    if (v.is(Op::LENGTH, 1) || v.is(Op::LOC, 1)) return parts(v, [](usize) { return true; });
+    if (v.is(Op::ADD)) {
+        // (a variable beside a hash is an index)
+        const bool based = std::ranges::any_of(v.args(), [](Value t) { return t.is(Op::SHA3); });
+        return parts(v, [&](usize i) { return v[u32(i)].is(Op::SHA3) || (v[u32(i)].is_name() && !based); });
+    }
+    if (const auto h = element_hash(v, &vars)) return parts(h->data, [&](usize i) { return i == h->slot; });
+    if (v.is(Op::SHA3) && v.size() == 1 && !v[0].is(Op::DATA)) return parts(v, [](usize) { return true; });
+    return parts(v, [](usize) { return false; });
+}
+
+// the names in e as they are read: `in`, in the slot of an access, or `out`,
+// in anything else
 class Reads {
 public:
-    // (slot, other: called with each name, once at least)
-    template <class S, class O>
-    void visit(Value v, S&& slot, O&& other) {
+    explicit Reads(const Values& vars) : vars_(vars) {}
+    // (in, out: called with each name, once at least)
+    template <class I, class O>
+    void visit(Value v, bool slot, I&& in, O&& out) {
         check_stack();
         if (v.is_name()) {
-            other(v);
+            slot ? in(v) : out(v);
             return;
         }
-        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || !seen_.add(v)) return;
+        if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR) || !(slot ? slots_ : seen_).add(v)) return;
         poll();
         if (v.is(Op::SETVAR, 2)) {
-            // (a place put in another variable: that one's reads are the slot's)
-            const bool place_of = v[1].is_name() || v[1].is(Op::SHA3) || v[1].is(Op::ADD);
-            if (place_of) place(v[1], slot, other);
-            else visit(v[1], slot, other);
+            visit(v[1], place_set(v[1]), in, out);
             return;
         }
-        if (v.is(Op::SLOTS_TO, 2)) {
-            // (a range's first slot and its end)
-            place(v[0], slot, other);
-            place(v[1], slot, other);
-            return;
-        }
-        const usize at = v.is(Op::STORAGE, 3) ? 2
-                         : v.is(Op::STORE, 4)  ? 2
-                         : v.is(Op::STORAGE_RANGE) || v.is(Op::STORE_RANGE) ? 0
-                                                                            : ~usize(0);
-        usize i = 0;
-        for (Value c : v.children()) {
-            if (v.is_expr() && i == at) place(c, slot, other);
-            else visit(c, slot, other);
-            ++i;
-        }
+        each_part(v, slot, vars_, [&](Value p, bool s) { visit(p, s, in, out); });
     }
 
 private:
-    template <class S, class O>
-    void place(Value e, S&& slot, O&& other) {
-        check_stack();
-        if (e.is_name()) {
-            slot(e);
-            return;
-        }
-        if (!e.is_expr() || !e.has_flags(F_VAR) || !places_.add(e)) return;
-        if (e.is(Op::SIZED, 2) && is_word(e)) {
-            place(e[1], slot, other);
-        } else if (e.is(Op::LENGTH, 1) || e.is(Op::LOC, 1)) {
-            place(e[0], slot, other);
-        } else if (e.is(Op::ADD)) {
-            // (a variable beside a hash is an index)
-            const bool based = std::any_of(e.args().begin(), e.args().end(), [](Value t) { return t.is(Op::SHA3); });
-            for (Value t : e.args()) {
-                if (t.is(Op::SHA3) || (t.is_name() && !based)) place(t, slot, other);
-                else visit(t, slot, other);
-            }
-        } else if (const auto h = element_hash(e)) {
-            place(h->data[h->slot], slot, other);
-            visit(h->word, slot, other);
-        } else if (e.is(Op::SHA3) && e.size() == 1 && !e[0].is(Op::DATA)) {
-            place(e[0], slot, other);
-        } else {
-            visit(e, slot, other);
-        }
-    }
-    MemoSet<Value> seen_, places_;
+    const Values& vars_;
+    MemoSet<Value> seen_, slots_;
 };
 
 // the variables of the slots of one place, set to slots and to one another
@@ -332,17 +452,16 @@ public:
     // together: a variable set to another - `s = _33`, `_12 = s` - carries its
     // key with it, one form for both; else each on its own. whole: those that
     // are an access' slot, nothing added
-    Carry(Value trace, std::span<const Value> names, const MemoSet<Value>& whole, bool together, const Webs& webs)
-        : trace_(trace), webs_(webs), whole_(whole), hole_(Value::name(NameKind::TMP, next_name({&trace, 1}))) {
-        collect(trace_);
+    Carry(Value trace, const Values& vars, std::span<const Value> names, const MemoSet<Value>& whole, bool together, const Webs& webs)
+        : trace_(trace), values_(vars), webs_(webs), whole_(whole), hole_(Value::name(NameKind::TMP, next_name({&trace, 1}))) {
         for (Value n : names) add(n);
         std::vector<usize> group(vars_.size());
         for (usize i = 0; i < group.size(); ++i) group[i] = i;
         for (usize i = 0; together && i < vars_.size(); ++i) {
-            const Sets* sets = sets_of(vars_[i]);
+            const Values::Sets* sets = values_.of(vars_[i]);
             for (usize k = 0; sets && k < sets->values.size(); ++k) {
                 const Value v = sets->values[k];
-                if (!variable(v) || !sets_of(v) || base_in(*sets, v)) continue;
+                if (!variable(v) || !values_.of(v) || base_in(*sets, v)) continue;
                 const usize j = add(v);
                 if (j == group.size()) group.push_back(j);
                 const usize a = group[i], b = group[j];
@@ -364,7 +483,7 @@ public:
     Value run() {
         for (Slot& s : slots_) {
             for (Value n : s.names) {
-                const Sets* sets = sets_of(n);
+                const Values::Sets* sets = values_.of(n);
                 if (!sets || sets->other) s.dropped = true;
                 for (usize k = 0; !s.dropped && k < sets->values.size(); ++k) {
                     const Value v = sets->values[k];
@@ -379,7 +498,7 @@ public:
             if (index_forms(s, true)) {
                 share(s);
             } else {
-                for (Value v : s.sets) forms_of(v, hole_, s.of.emplace_back());
+                for (Value v : s.sets) forms_of(v, hole_, values_, s.of.emplace_back());
                 share(s);
                 if (s.shared.empty() && index_forms(s, false)) share(s);
             }
@@ -410,37 +529,20 @@ public:
             }
             if (!again && !cycle()) break;
         }
-        return rewrite(trace_);
+        return rewrite(trace_, false);
     }
+    // whether the trace run() gave has slots marked among its values
+    bool marks() const noexcept { return marks_; }
 
 private:
     // the variables whose form is no longer the value they took, by a line since
     using State = std::vector<bool>;
 
-    // the values a variable of the trace is set to
-    struct Sets {
-        std::vector<Value> values;
-        bool other = false;   // by a call too, a precompile: no value of ours
-        bool hashes = true;   // each of them a hash
-    };
-    Sets& sets_for(Value name) {
-        bool ins = false;
-        u32& k = sets_at_.slot(name, &ins);
-        if (ins) {
-            all_sets_.emplace_back();
-            k = u32(all_sets_.size());
-        }
-        return all_sets_[k - 1];
-    }
-    const Sets* sets_of(Value name) const {
-        const u32* k = sets_at_.find(name);
-        return k ? &all_sets_[*k - 1] : nullptr;
-    }
     // whether one of the values is v, a hash, plus something: the data's slot
     // the others are counted from (`_2 = _3` on a path, `_2 = _3 + n` on
     // another), no companion of theirs
-    bool base_in(const Sets& sets, Value v) const {
-        return based(v) && std::any_of(sets.values.begin(), sets.values.end(), [&](Value x) {
+    bool base_in(const Values::Sets& sets, Value v) const {
+        return values_.based(v) && std::any_of(sets.values.begin(), sets.values.end(), [&](Value x) {
                    return x.is(Op::ADD) && std::find(x.args().begin(), x.args().end(), v) != x.args().end();
                });
     }
@@ -498,39 +600,6 @@ private:
         return true;
     }
 
-    void collect(Value v) {
-        check_stack();
-        if (v.is_list()) {
-            if (!collected_.add(v)) return;
-            poll();
-            for (Value l : v.args()) collect(l);
-            return;
-        }
-        if (!v.is_expr() || info(v.op()).sort != Sort::Line) return;
-        if (v.is(Op::SETVAR, 2)) {
-            Sets& s = sets_for(v[0]);
-            if (std::find(s.values.begin(), s.values.end(), v[1]) == s.values.end()) s.values.push_back(v[1]);
-            s.hashes = s.hashes && v[1].is(Op::SHA3);
-            return;
-        }
-        // (a call's results, a precompile's: no value of ours)
-        auto drop = [&](Value n) {
-            if (n.is_name()) sets_for(n).other = true;
-        };
-        if (v.is(Op::PRECOMPILED) && v.size() > 1) drop(v[1]);
-        if (const Value names = v.is(Op::INTERNAL) && v.size() > 2 ? v[2] : Value(); names.is_list())
-            for (Value n : names.args()) drop(n);
-        for (Value c : v.args())
-            if (c.is_list()) collect(c);
-    }
-
-    // a hash a slot of data is counted from: one, or a variable of hashes only
-    bool based(Value t) const {
-        if (t.is(Op::SHA3)) return true;
-        const Sets* s = variable(t) ? sets_of(t) : nullptr;
-        return s && s->hashes && !s->other;
-    }
-
     // the data's slot a number is, or lies a little past: keccak(n), a hash the
     // compiler made, and the rest
     static std::optional<std::pair<Value, EvmInt>> data_slot(const EvmInt& c) {
@@ -580,7 +649,7 @@ private:
                 if (s.has(t)) {
                     two = two || !self.nil();
                     self = t;
-                } else if (based(t)) {
+                } else if (values_.based(t)) {
                     two = two || !base.nil();
                     base = t;
                 } else {
@@ -646,17 +715,31 @@ private:
         return true;
     }
 
-    // A variable that as many lines read elsewhere as in slots stays: there
-    // its hash would be written out. Fewer such reads - the scratch words of a
-    // hash, `mem[32] = _4 + 3` -: the slots' elements are worth them, where
-    // the hash is not too long for that (a constant's 64 digits in it, in the
-    // bounds of a loop). One that walks an array has such a read by nature, the
-    // loop's end: as many are fine, and a longer one.
+    // whether a place is an element of a mapping, or a member of one: a line
+    // that takes its slot for something else - the scratch word of a hash to
+    // come, `mem[32] = _4 + 3` - can name it, `mem[32] = stor5[_4].field_768.slot`
+    bool element(const Slot& s) const {
+        Value f = s.form();
+        if (f.is(Op::ADD, 2) && f[0].is_int()) f = f[1];
+        return !s.walks && element_hash(f, &values_);
+    }
+    // A variable stays where the lines that read it elsewhere are too many for
+    // its slots, by what each of them is written with then: the place's name,
+    // an element's. Another place - an array's data at an index - is a hash
+    // there: as many such lines as slots, or a hash too long for them (a
+    // constant's 64 digits in it, in the bounds of a loop), and it stays. One
+    // that walks an array has such a read by nature, the loop's end: as many
+    // are fine, and a longer one.
     void drop_others() {
-        constexpr i64 kWorth = 12, kWalk = 36;  // the characters a slot named is worth
+        constexpr i64 kNamed = 72, kWorth = 12, kWalk = 36;  // the characters a slot named is worth
         count(trace_);
         for (Slot& s : slots_) {
             if (s.dropped) continue;
+            if (element(s)) {
+                const i64 each = text_width(mk(Op::STORAGE, small(256), small(0), s.form())) + 5;
+                s.dropped = s.slots == 0 || i64(s.others) * each > kNamed * i64(s.slots);
+                continue;
+            }
             const bool most = s.walks ? s.others > s.slots : s.others >= s.slots;
             s.dropped = most || i64(s.others) * text_width(s.form()) > (s.walks ? kWalk : kWorth) * i64(s.slots);
         }
@@ -668,10 +751,10 @@ private:
         for (Value l : t.args()) {
             poll();
             if (l.is(Op::ASM)) continue;
-            Reads reads;
+            Reads reads(values_);
             MemoSet<Value> in, out;
             auto visit = [&](Value v) {
-                reads.visit(v, [&](Value n) { in.add(n); }, [&](Value n) { out.add(n); });
+                reads.visit(v, false, [&](Value n) { in.add(n); }, [&](Value n) { out.add(n); });
             };
             bool nested = false;
             if (l.is_expr())
@@ -833,18 +916,30 @@ private:
         for (Value a : form.args()) args.push_back(filled(a, name));
         return form.is(Op::ADD) ? alg::add(args.span()) : mk_like(form, args.span());
     }
-    Value rewrite(Value v) {
+    // v with the variables read as what they are now. in_slot: v is an access'
+    // slot, or a part of one; among the values, an element's slot is marked as
+    // one, LOC(slot): the analysis names the place it is
+    Value rewrite(Value v, bool in_slot) {
         check_stack();
+        auto mark = [&](Value at) {
+            marks_ = true;
+            return mk(Op::LOC, at);
+        };
         if (v.is_name()) {
             Slot* s = slot(v);
             if (!s || s->dropped) return v;
-            if (const Value* m = read_as_.find(v)) return *m;
-            const Value r = filled(rewrite(s->form()), v);
-            read_as_.put(v, r);
-            return r;
+            Value r;
+            if (const Value* m = read_as_.find(v)) {
+                r = *m;
+            } else {
+                r = filled(rewrite(s->form(), true), v);
+                read_as_.put(v, r);
+            }
+            return in_slot || !element(*s) ? r : mark(r);
         }
         if (!(v.is_expr() || v.is_list()) || !v.has_flags(F_VAR)) return v;
-        if (const Value* m = memo_.find(v)) return *m;
+        Memo<Value, Value>& memo = in_slot ? slot_memo_ : memo_;
+        if (const Value* m = memo.find(v)) return *m;
         poll();
         Value r = v;
         if (v.is(Op::SETVAR, 2)) {
@@ -855,28 +950,38 @@ private:
                 if (!s->has(x)) {
                     const usize k = usize(std::find(s->sets.begin(), s->sets.end(), x) - s->sets.begin());
                     const Form& f = s->of[k][s->shared[s->at]];
-                    x = f.from.nil() ? rewrite(f.key) : alg::add(rewrite(f.key), f.from);
+                    x = f.from.nil() ? rewrite(f.key, false) : alg::add(rewrite(f.key, false), f.from);
                 }
             } else {
-                x = rewrite(x);
+                x = rewrite(x, place_set(x));
             }
             r = mk(Op::SETVAR, v[0], x);
+        } else if (const auto h = in_slot ? std::optional<Element>() : element_hash(v, &values_);
+                   h && rewrite(h->data[h->slot], true) != h->data[h->slot]) {
+            // (an element of such a place)
+            r = mark(rewrite(v, true));
         } else {
             SmallVec<Value, 8> args;
             bool changed = false;
-            for (Value a : v.args()) {
-                const Value n = rewrite(a);
-                changed |= n != a;
+            const Value of = each_part(v, in_slot, values_, [&](Value p, bool s) {
+                const Value n = rewrite(p, s);
+                changed |= n != p;
                 args.push_back(n);
+            });
+            if (changed) {
+                r = of.is(Op::ADD) ? alg::add(args.span()) : mk_like(of, args.span());
+                if (of != v) r = mk(Op::SHA3, r);
+                // (a member of such a place)
+                if (!in_slot && of.is(Op::ADD) && r.is(Op::ADD, 2) && r[0].is_int() && r[1].is(Op::LOC, 1)) r = mark(alg::add(r[0], r[1][0]));
             }
-            if (changed) r = v.is(Op::ADD) ? alg::add(args.span()) : mk_like(v, args.span());
         }
         if (r != v && v.is_expr() && info(v.op()).sort == Sort::Line) cx().pcs.inherit(r, v);
-        memo_.put(v, r);
+        memo.put(v, r);
         return r;
     }
 
     Value trace_;
+    const Values& values_;
     const Webs& webs_;
     const MemoSet<Value>& whole_;
     Value hole_;
@@ -884,12 +989,9 @@ private:
     std::vector<usize> slot_;    // ... the place each is of, in slots_
     std::vector<Slot> slots_;
     Memo<Value, u32> index_;     // a variable -> its index in vars_
-    MemoSet<Value> collected_;
-    std::vector<Sets> all_sets_;
-    Memo<Value, u32> sets_at_;   // a variable of the trace -> its index in all_sets_ + 1
     std::vector<bool> failed_;
-    bool lost_ = false;
-    Memo<Value, Value> memo_, read_as_;
+    bool lost_ = false, marks_ = false;
+    Memo<Value, Value> memo_, slot_memo_, read_as_;
 };
 
 // each name in v read, once
@@ -910,26 +1012,26 @@ void each_name(Value v, MemoSet<Value>& seen, F&& f) {
 
 // the variables the slots of a trace's accesses are left with, tagged: what
 // no place stands for
-void raw_names(Value slot, const Held& held, MemoSet<Value>& seen, std::vector<Value>& out) {
+void raw_names(Value slot, const Held& held, const Values& vars, MemoSet<Value>& seen, std::vector<Value>& out) {
     check_stack();
     Value e = word(slot);
     if (e.is_name()) {
         if (!seen.add(e)) return;
-        if (const Value v = held.value(e); !v.nil()) raw_names(v, held, seen, out);
+        if (const Value v = held.value(e); !v.nil()) raw_names(v, held, vars, seen, out);
         else if (variable(e)) out.push_back(e);
         return;
     }
     if (!e.is_expr() || !e.has_flags(F_VAR) || !seen.add(e)) return;
     if (e.is(Op::LENGTH, 1) || e.is(Op::LOC, 1)) {
-        raw_names(e[0], held, seen, out);
+        raw_names(e[0], held, vars, seen, out);
     } else if (e.is(Op::ADD)) {
         const bool based = std::any_of(e.args().begin(), e.args().end(), [&](Value t) { return t.is(Op::SHA3) || held.hashed(t); });
         for (Value t : e.args())
-            if (t.is(Op::SHA3) || (t.is_name() && (!based || held.hashed(t)))) raw_names(t, held, seen, out);
-    } else if (const auto h = element_hash(e)) {
-        raw_names(h->data[h->slot], held, seen, out);
+            if (t.is(Op::SHA3) || (t.is_name() && (!based || held.hashed(t)))) raw_names(t, held, vars, seen, out);
+    } else if (const auto h = element_hash(e, &vars)) {
+        raw_names(h->data[h->slot], held, vars, seen, out);
     } else if (e.is(Op::SHA3) && e.size() == 1 && !e[0].is(Op::DATA)) {
-        raw_names(e[0], held, seen, out);
+        raw_names(e[0], held, vars, seen, out);
     }
 }
 
@@ -991,7 +1093,7 @@ MemoSet<Value> memory_slots(Value trace) {
     return res;
 }
 
-Value carry_keys(Value given) {
+Value carry_keys(Value given, bool* marks) {
     constexpr int kRounds = 4;
     if (!given.is_trace() || !given.has_flags(F_STORAGE | F_WRITES) || !given.has_flags(F_VAR)) return given;
     // (the loops' variables each by a name of its own)
@@ -1002,11 +1104,12 @@ Value carry_keys(Value given) {
         Held held({&trace, 1});
         Accesses own;
         const Value tagged = held.tagged(trace);
+        const Values vars(trace, held);
         own.find(tagged);
         std::vector<Value> names, ranges;
         MemoSet<Value> seen, lines, whole;
         auto slot = [&](Value e) {
-            raw_names(e, held, seen, names);
+            raw_names(e, held, vars, seen, names);
             if (const Value w = word(e); w.is_name()) whole.add(w);
         };
         for (usize k = 0; k < own.size(); ++k) slot(own[k].idx);
@@ -1018,15 +1121,20 @@ Value carry_keys(Value given) {
             const Value tag = held.tag(k), var = held.variable(tag);
             if (seen.contains(var)) continue;
             std::vector<Form> forms;
-            forms_of(held.untagged(held.value(tag)), var, forms);
+            forms_of(held.untagged(held.value(tag)), var, vars, forms);
             if (std::any_of(forms.begin(), forms.end(), [](const Form& f) { return !f.other && long_key(f.key); })) {
                 seen.add(var);
                 names.push_back(var);
             }
         }
         if (names.empty()) break;
-        Value n = Carry(trace, names, whole, true, webs).run();
-        if (n == trace) n = Carry(trace, names, whole, false, webs).run();
+        Value n = trace;
+        for (const bool together : {true, false}) {
+            Carry carry(trace, vars, names, whole, together, webs);
+            n = carry.run();
+            if (marks && carry.marks()) *marks = true;
+            if (n != trace) break;
+        }
         if (n == trace) break;
         trace = n;
     }

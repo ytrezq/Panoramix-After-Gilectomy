@@ -18,6 +18,18 @@ namespace pan::storage::detail {
 
 // ---- accesses ----------------------------------------------------------------------
 
+namespace {
+
+// a number of the code's arithmetic, or its low bits: no field of a word put
+// beside another, which are or-ed (a store of those is split before)
+bool computed_number(Value v) {
+    while (v.is(Op::MASK_SHL, 4) && is_small(v[1], 0) && is_small(v[2], 0)) v = v[3];
+    if (v.is(Op::MUL, 2)) return !alg::to_exp2(v[0]);
+    return v.is(Op::ADD) || v.is(Op::MUL) || v.is(Op::DIV) || v.is(Op::MOD) || v.is(Op::EXP);
+}
+
+}  // namespace
+
 void Accesses::add(const Access& a, Written w, bool cut, bool read, Range together, bool alone) {
     bool ins = false;
     u32& k = map_.slot(a.key(), &ins);
@@ -28,6 +40,9 @@ void Accesses::add(const Access& a, Written w, bool cut, bool read, Range togeth
         read_.push_back(read);
         together_.push_back(together);
         alone_.push_back(alone);
+        packed_.push_back(false);
+        computed_.push_back(false);
+        number_.push_back(false);
         k = u32(list_.size());
         return;
     }
@@ -44,6 +59,17 @@ void Accesses::add(const Access& a, Written w, bool cut, bool read, Range togeth
         cur = Written::Yes;
     else if (w == Written::Const && cur != Written::Yes)
         cur = Written::Const;
+}
+
+Value short_bytes(Value word) {
+    if (!word.is_int()) return Value();
+    const Word256 w = Word256::from_value(word);
+    const u64 twice = w.limb[0] & 0xff;
+    if (twice == 0 || twice % 2 || twice > 62) return Value();
+    const Word256 past = Word256::of(256 - 4 * twice), bytes = pan::shr(past, w);
+    // (nothing between them and the last byte)
+    if (pan::bor(pan::shl(past, bytes), Word256::of(twice)) != w) return Value();
+    return mk(Op::SIZED, small(i64(twice / 2)), bytes.to_value());
 }
 
 // the access of WORDS(kind, bits, STORAGE_RANGE(slot, n)), as many bits of the
@@ -72,6 +98,7 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             // (r12: the words of slots each read as a value: a read of the
             // first one's, `address(stor5[k])`, as the loop read it)
             add(*a, Written::No);
+            if (mem::WordKind(v[0].small_val()) == mem::WordKind::Packed) pack(*a);
             walk(v[2][0], seen);
             walk(v[2][1], seen);
             return;
@@ -88,6 +115,8 @@ void Accesses::walk(Value v, Memo<Value, u8>& seen) {
             const bool same = v[3] == mk(Op::STORAGE, v[0], v[1], v[2]) && v[0] == Value::small(256);
             const Written w = v[3].is_int() ? Written::Const : same ? Written::No : Written::Yes;
             add(Access{v[0], v[1], v[2]}, w, w != Written::Yes || cut_in_fields(v[3], v[2]), w == Written::No);
+            if (w == Written::Yes && computed_number(v[3])) compute(Access{v[0], v[1], v[2]});
+            if (w != Written::No && !(is_small(v[3], 0) || is_small(v[3], 1) || alg::max_bits(v[3]) <= 1)) number(Access{v[0], v[1], v[2]});
         }
         for (Value c : v.children()) walk(c, seen);
         if (v.is_list()) numbers(v);

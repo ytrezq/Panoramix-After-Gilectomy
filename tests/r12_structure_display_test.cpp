@@ -70,7 +70,8 @@ TEST_CASE("r12 display: the width of a word's field, as it prints") {
 TEST_CASE("r12 display: a separator written after its length") {
     Fixture fx;
     // c00506's tokenURI, string.concat(base, "/", id): a string of a byte or
-    // two, no letter in it, is one where its length is the word before
+    // two, no letter in it - whatever is written before it: the length's
+    // write is gone where nothing reads it (package 1)
     const auto text = [&](const std::string& length, const std::string& bytes) {
         return output::print_trace(V(("{(setmem (range 128 32) " + length + ") (setmem (range 160 32) 0x" + bytes +
                                       std::string(64 - bytes.size(), '0') + ") (return (mem (range 128 64)))}").c_str()));
@@ -81,7 +82,7 @@ TEST_CASE("r12 display: a separator written after its length") {
     CHECK_MESSAGE(s.find("mem[160] = ': ', Bytes(30, 0)") != std::string::npos, s);
     for (const char* n : {"1", "3", "32", "(calldataload 4)"}) {
         s = text(n, "3a20");
-        CHECK_MESSAGE(s.find("': '") == std::string::npos, s);
+        CHECK_MESSAGE(s.find("mem[160] = ': ', Bytes(30, 0)") != std::string::npos, s);
     }
 }
 
