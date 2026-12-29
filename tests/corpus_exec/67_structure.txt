@@ -1,0 +1,7 @@
+# Round 12, package 7 (DESIGN.md "Where a recursive function starts"): the swap of these two is a
+# loop that jumps through a table of code addresses, in a function that calls itself; the paths that
+# wait at its joins met it a block late, in the helper it calls first, and took it for a function
+# with a code address among its parameters - "jump to a parameter computed at runtime", every
+# instruction of the swap missing. Whole now: the text runs as the bytecode.
+c00016 text --seed 1 --per-selector 16
+c01104 text --seed 2 --per-selector 16

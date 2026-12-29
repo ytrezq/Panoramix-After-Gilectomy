@@ -18,9 +18,10 @@ c00616 unknown6c912dad has ^uint32\(distribution\[\w+\]\[\w+\]\.field_2112\) = u
 # stor1[t] and stor3[t] - the fields requestWithdrawal names field_256 and field_768
 # (round 12: t the request's id, the mapping's key, not its slot `stor[t]`)
 c00650 storage lacks ^stor[13] is fixed array
-c00650 unknowne1bece85 has ^(stor5DFE_\w+\[t\])\.field_768 = SafeMath\.add\(\1\.field_768,
+# (round 12, 67: the loop's arms joined again, each request named by the queue's index)
+c00650 unknowne1bece85 has ^(stor5DFE_\w+\[\w+\])\.field_768 = SafeMath\.add\(\1\.field_768,
 c00668 storage lacks ^stor[13] is fixed array
-c00668 unknowne1bece85 has ^(stor5DFE_\w+\[t\])\.field_768 = SafeMath\.add\(\1\.field_768,
+c00668 unknowne1bece85 has ^(stor5DFE_\w+\[\w+\])\.field_768 = SafeMath\.add\(\1\.field_768,
 
 # c00756 (removeBridge): the AddressSet's _indexes (member 1) as stor1[_55][_param2], an
 # array of mappings at slot 1 (the __gap)

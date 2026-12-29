@@ -26,6 +26,8 @@
 #include "driver/internal.hpp"
 #include "loops/loops.hpp"
 #include "output/output.hpp"
+#include "output/text_forms.hpp"
+#include "simplify/internals.hpp"
 #include "sigdb.hpp"
 #include "simplify/simplify.hpp"
 #include "storage/storage.hpp"
@@ -302,6 +304,7 @@ i64 deadline_after(i64 base_ns) noexcept
 // contract's context.
 struct Run::JobOut {
     std::string name;            // the logs'
+    bool inlined = false;        // (given to the job) VmOptions::apart off
     bool ran = false;            // its job ran
     bool done = false;           // made to the last stage asked
     Stage at = Stage::Raw;       // else: the stage it failed at
@@ -311,6 +314,8 @@ struct Run::JobOut {
     std::array<FunctionInfo, STAGE_COUNT> stage{};
     std::array<bool, STAGE_COUNT> has{};
     std::vector<vm::InternalEntry> found;  // what its VM found (when done)
+    u32 frame = 0;                         // (an internal function's) a call of itself: its words of stack
+    bool internals = false;                // it is an internal function, or calls some
     std::vector<std::pair<Value, u32>> pcs;  // its lines' pcs
     std::string explain;
     bool explain_first = false, explain_last = false;
@@ -323,6 +328,7 @@ struct Run::Local {
     std::array<FunctionInfo, STAGE_COUNT> stage{};
     std::array<bool, STAGE_COUNT> has{};
     std::vector<vm::InternalEntry> found;
+    u32 frame = 0;
     void keep(Stage s, const FunctionInfo& fn)
     {
         stage[stage_index(s)] = fn;
@@ -452,8 +458,78 @@ void Run::functions()
             int_out_.emplace_back();
         }
     }
+    know_calls();
     info("Functions decompilation finished, now doing post-processing.");
     assemble();
+}
+
+void Run::know_calls()
+{
+    if (ints_.empty() || s_.options.upto < Stage::Simplified)
+        return;
+    // (every call there is: every function made)
+    for (const std::vector<JobOut>* outs : {&fn_out_, &int_out_})
+        for (const JobOut& o : *outs)
+            if (!o.done || !o.has[stage_index(jobs_last(s_.options.upto))])
+                return;
+    const unsigned last = stage_index(jobs_last(s_.options.upto));
+    {
+        const i64 deadline = earlier(deadline_after(limits::FUNC_TIMEOUT_NS), s_.parent_deadline);
+        Budget budget{Budget::Limits{.memory = s_.fn_memory, .deadline_ns = deadline}};
+        Attach attach(budget);
+        std::optional<Watchdog::Watch> watch;
+        try {
+            if (deadline)
+                watch.emplace(budget, deadline);
+        } catch (const std::system_error&) {  // (no watchdog: the passes' own polls)
+        }
+        try {
+            const std::unique_ptr<Context> ctx = Context::create(budget, &shared_);
+            ContextScope scope(*ctx);
+            Importer imp;
+            std::vector<FunctionInfo> fns, ints;
+            for (const JobOut& o : fn_out_)
+                fns.push_back(import_info(imp, o.stage[last]));
+            for (const JobOut& o : int_out_)
+                ints.push_back(import_info(imp, o.stage[last]));
+            calls_ = simplify::prove_calls(fns, ints);
+        } catch (const Error&) {  // (a limit: nothing known, the functions as they are)
+        } catch (const Abort&) {
+        } catch (const std::bad_alloc&) {
+        }
+    }
+    if (!calls_.empty()) {
+        shared_.calls = &calls_;
+        std::vector<std::pair<bool, u32>> jobs;
+        for (const bool internal : {false, true}) {
+            const std::vector<JobOut>& outs = internal ? int_out_ : fn_out_;
+            for (u32 i = 0; i < outs.size(); ++i)
+                if (outs[i].internals && outs[i].has[stage_index(Stage::Raw)])
+                    jobs.emplace_back(internal, i);
+        }
+        info("The functions that call internal ones, and these, made again knowing what every call has.");
+        std::vector<JobOut> again(jobs.size());
+        parallel_for(jobs.size(), s_.options.threads, [&](usize k) {
+            JobOut& was = out_of(jobs[k].first, jobs[k].second);
+            try {
+                again[k].name = was.name;
+                run_job(jobs[k].first, jobs[k].second, again[k], &was.stage[stage_index(Stage::Raw)]);
+            } catch (...) {  // (no memory: as it is)
+                again[k].done = false;
+            }
+        });
+        for (usize k = 0; k < jobs.size(); ++k)
+            if (again[k].done)
+                out_of(jobs[k].first, jobs[k].second) = std::move(again[k]);
+        note_wave(jobs);
+    }
+    // (the explorations kept for it)
+    if (!(s_.options.keep & keep_bit(Stage::Raw)) && !s_.options.observer)
+        for (std::vector<JobOut>* outs : {&fn_out_, &int_out_})
+            for (JobOut& o : *outs) {
+                o.stage[stage_index(Stage::Raw)] = {};
+                o.has[stage_index(Stage::Raw)] = false;
+            }
 }
 
 // python's Loader.run on the dispatcher (lot 5's discover), on a context of
@@ -520,6 +596,11 @@ void Run::discover()
 void Run::run_wave(const std::vector<std::pair<bool, u32>>& jobs)
 {
     parallel_for(jobs.size(), s_.options.threads, [&](usize k) { job(jobs[k].first, jobs[k].second); });
+    note_wave(jobs);
+}
+
+void Run::note_wave(const std::vector<std::pair<bool, u32>>& jobs)
+{
     // the lines' pcs, in job order (a line two functions share: the first's)
     for (const auto& [internal, i] : jobs) {
         JobOut& out = out_of(internal, i);
@@ -555,26 +636,43 @@ void Run::run_wave(const std::vector<std::pair<bool, u32>>& jobs)
         }
 }
 
-// the recursive internal functions found by the jobs whose functions were
-// made, in job order: those not known yet (python's internal.setdefault,
-// new.append)
+// the internal functions found by the jobs whose functions were made -
+// recursive, or called from too many places -, in job order: those not known
+// yet (python's internal.setdefault, new.append)
 void Run::merge_wave(const std::vector<std::pair<bool, u32>>& jobs, std::vector<vm::InternalEntry>& fresh)
 {
-    auto known = [&](u32 entry) {
-        for (const vm::InternalEntry& e : recs_)
+    auto known = [&](u32 entry) -> vm::InternalEntry* {
+        for (vm::InternalEntry& e : recs_)
             if (e.entry == entry)
-                return true;
-        for (const vm::InternalEntry& e : fresh)
+                return &e;
+        for (vm::InternalEntry& e : fresh)
             if (e.entry == entry)
-                return true;
-        return false;
+                return &e;
+        return nullptr;
     };
     for (const auto& [internal, i] : jobs) {
         JobOut& out = out_of(internal, i);
+        // (two functions that take a block for the start of a function of
+        // other arguments, other results: the second made again without)
+        const auto differs = [&](const vm::InternalEntry& e) {
+            const vm::InternalEntry* k = known(e.entry);
+            return k && !(k->frame && e.frame) && (k->nargs != e.nargs || k->nresults != e.nresults);
+        };
+        if (out.done && !out.inlined && std::any_of(out.found.begin(), out.found.end(), differs)) {
+            out = JobOut{};
+            out.inlined = true;
+            run_wave({{internal, i}});
+        }
+        if (internal && out.done && out.frame && !recs_[i].frame)
+            recs_[i].frame = out.frame;
         if (out.done)
-            for (const vm::InternalEntry& e : out.found)
-                if (!known(e.entry))
+            for (const vm::InternalEntry& e : out.found) {
+                vm::InternalEntry* k = known(e.entry);
+                if (!k)
                     fresh.push_back(e);
+                else if (!k->frame)
+                    k->frame = e.frame;  // (it calls itself: this one saw it)
+            }
         out.found.clear();
     }
 }
@@ -602,9 +700,134 @@ void Run::job(bool internal, u32 i) noexcept
         }
 }
 
-void Run::run_job(bool internal, u32 i, JobOut& out)
+void Run::make_stages(FunctionInfo& fn, vm::VmResult& r, Local& local, Stage& at, Explainer* explainer, i64 deadline)
 {
-    const FunctionInfo& src = internal ? ints_[i] : fns_[i];  // (the contract's: read only meanwhile)
+    const Stage upto = s_.options.upto;
+    fn.trace = r.trace;
+    fn.calls = std::move(r.calls);
+    fn.loops = std::move(r.loops);
+    local.found = std::move(r.found_internals);
+    local.frame = r.frame;
+    check_deadline(deadline);
+    if (explainer) {
+        explainer->trace("Initial decompiled trace", with_entry(fn.entry.entry_lines, fn.trace));
+        std::unordered_map<u64, Value> memo;
+        fn.trace = drop_asm(fn.trace, memo);
+        explainer->trace("Without assembly", with_entry(fn.entry.entry_lines, fn.trace));
+    }
+    local.keep(Stage::Raw, fn);
+    // lot 6: python's make_whiles (whiles.make)
+    if (upto >= Stage::Whiles) {
+        at = Stage::Whiles;
+        loops::whiles_function(fn);
+        if (explainer)
+            explainer->trace("Loops -> whiles", with_entry(fn.entry.entry_lines, fn.trace));
+        check_deadline(deadline);
+        local.keep(Stage::Whiles, fn);
+    }
+    // lot 7: python's simplify_trace (make_whiles' end)
+    if (upto >= Stage::Simplified) {
+        at = Stage::Simplified;
+        {
+            // compacted between its rounds past the threshold (the job
+            // owns its context): every other value the job holds a root,
+            // written back whatever happens (a compaction freed the old ones)
+            Roots roots(fn, local);
+            simplify::SimplifyOptions so;
+            so.compact = true;
+            so.compact_roots = roots.values;
+            std::optional<ExplainStages> hook;
+            if (explainer)
+                hook.emplace(*explainer, &roots.values[2]);  // (fn's entry lines: Roots::hold)
+            simplify::simplify_function(fn, so, hook ? &*hook : nullptr);
+        }
+        if (explainer) {
+            explainer->trace("final", with_entry(fn.entry.entry_lines, fn.trace));
+            explainer->trace("folded", output::fold(with_entry(fn.entry.entry_lines, fn.trace)));
+        }
+        check_deadline(deadline);
+        local.keep(Stage::Simplified, fn);
+    }
+    // lot 8: python's Function() - params, payable (the callvalue check
+    // out of the trace), read_only, is_const, getter; fn in place
+    if (upto >= Stage::Analysed) {
+        at = Stage::Analysed;
+        traits::analyse_function(fn, shared_);
+        if (explainer)
+            output::explain_traits(explainer->out, fn, output::TraceContext{&fn, s_.options.db, s_.color});
+        check_deadline(deadline);
+        local.keep(Stage::Analysed, fn);
+    }
+}
+
+// A function's stages made from one of its explorations, on a context of its
+// own (the job's budget and deadline).
+struct Run::Attempt {
+    bool joined = false;
+    std::unique_ptr<Context> ctx;
+    FunctionInfo fn;
+    Local local;
+    output::TextForms forms;  // what its text will show
+};
+
+// The explorations of fn (plain, and plain.joined, on the context `from`),
+// each made to the last stage asked: the joined one where its text reads no
+// worse than the plain one's (output::TextForms), or where the plain one's
+// can't be made; the plain one's else. None when neither can (the caller makes
+// the plain one again, and fails as it does).
+std::optional<Run::Attempt> Run::best_attempt(Budget& budget, const FunctionInfo& fn, const Context& from,
+                                              const vm::VmResult& plain, i64 deadline)
+{
+    const auto attempt = [&](const vm::VmResult& r) -> std::optional<Attempt> {
+        Attempt a;
+        a.joined = &r != &plain;
+        try {
+            a.ctx = Context::create(budget, &shared_);
+            ContextScope scope(*a.ctx);
+            vm::VmResult own;
+            {
+                Importer imp;
+                a.fn = import_info(imp, fn);
+                own.trace = imp(r.trace);
+                own.calls = r.calls;
+                own.loops = r.loops;
+                own.found_internals = r.found_internals;
+                own.frame = r.frame;
+                std::vector<std::pair<Value, u32>> pcs;
+                collect_pcs(from, imp, r.trace, pcs);
+                for (const auto& [line, pc] : pcs)
+                    a.ctx->pcs.note(line, pc);
+                if (s_.explain) {
+                    std::unordered_map<u64, Value> memo;
+                    own.trace = drop_asm(own.trace, memo);
+                }
+            }
+            Stage at = Stage::Raw;
+            make_stages(a.fn, own, a.local, at, nullptr, deadline);
+            a.forms = output::text_forms(a.local.stage[stage_index(Stage::Simplified)], deadline);
+        } catch (const Error&) {
+            return std::nullopt;
+        } catch (const Abort&) {
+            return std::nullopt;
+        } catch (const std::bad_alloc&) {
+            return std::nullopt;
+        }
+        return a;
+    };
+    // (the shorter first: done where the time ends in the other)
+    std::optional<Attempt> joined = attempt(*plain.joined), alone = attempt(plain);
+    const char* why = joined && alone ? output::TextForms::worse(joined->forms, alone->forms) : nullptr;
+    if (log_enabled(log_debug))
+        log(log_debug, LOGGER,
+            std::format("{:08x}: the arms joined: {}{}", fn.selector ? fn.selector : fn.entry_pc,
+                        !joined ? "not made" : why ? why : "taken",
+                        joined && alone ? "; " + output::TextForms::compared(joined->forms, alone->forms) : std::string()));
+    return joined && !why ? std::move(joined) : std::move(alone);
+}
+
+void Run::run_job(bool internal, u32 i, JobOut& out, const FunctionInfo* made)
+{
+    const FunctionInfo& src = made ? *made : internal ? ints_[i] : fns_[i];  // (the contract's: read only meanwhile)
     const i64 deadline = earlier(deadline_after(limits::FUNC_TIMEOUT_NS), s_.parent_deadline);
     Budget budget{Budget::Limits{.memory = s_.fn_memory, .deadline_ns = deadline}};
     Attach attach(budget);
@@ -624,6 +847,7 @@ void Run::run_job(bool internal, u32 i, JobOut& out)
     bool failed = false;
     std::string message;
     std::unique_ptr<Context> ctx;
+    std::optional<Attempt> chosen;
     try {
         ctx = Context::create(budget, &shared_);
         ContextScope scope(*ctx);
@@ -631,6 +855,12 @@ void Run::run_job(bool internal, u32 i, JobOut& out)
         {
             Importer imp;
             fn = import_info(imp, src);
+            if (made) {
+                std::vector<std::pair<Value, u32>> pcs;
+                collect_pcs(main_, imp, src.trace, pcs);
+                for (const auto& [line, pc] : pcs)
+                    ctx->pcs.note(line, pc);
+            }
         }
         // lot 5's VM (python's VM(loader).run, an internal function knowing itself)
         info(" -> Interpreting EVM on function...");
@@ -638,66 +868,45 @@ void Run::run_job(bool internal, u32 i, JobOut& out)
         vo.verbose = s_.options.verbose || s_.explain;
         vo.explain = s_.explain;  // python: the control flow's ASM lines under --explain only
         std::vector<vm::InternalEntry> own;
-        if (internal) {
+        if (internal && recs_[i].frame) {
             own.push_back(recs_[i]);
             vo.known_internals = &own;
+        } else if (internal) {
+            // called from too many places to follow each: its own calls of
+            // the functions made so are lines too, and those of others
+            vo.known_internals = &recs_;
+            vo.part = true;
         }
-        vm::VmResult r = vm::run_function(shared_, fn, vo);
-        fn.trace = r.trace;
-        fn.calls = std::move(r.calls);
-        fn.loops = std::move(r.loops);
-        local.found = std::move(r.found_internals);
-        check_deadline(deadline);
-        if (explainer) {
-            explainer->trace("Initial decompiled trace", with_entry(fn.entry.entry_lines, fn.trace));
-            std::unordered_map<u64, Value> memo;
-            fn.trace = drop_asm(fn.trace, memo);
-            explainer->trace("Without assembly", with_entry(fn.entry.entry_lines, fn.trace));
+        vo.both = upto >= Stage::Simplified;
+        // (functions called from too many places made apart: not yet - what
+        // they lose, their callers' memory not known, isn't given back)
+        vo.apart = false;
+        vm::VmResult r;
+        if (made) {
+            r.trace = fn.trace;
+            r.calls = fn.calls;
+            r.loops = fn.loops;
+        } else {
+            r = vm::run_function(shared_, fn, vo);
         }
-        local.keep(Stage::Raw, fn);
-        // lot 6: python's make_whiles (whiles.make)
-        if (upto >= Stage::Whiles) {
-            at = Stage::Whiles;
+        if (upto >= Stage::Whiles)
             info(" -> Cleaning up AST, identifying loops...");
-            loops::whiles_function(fn);
-            if (explainer)
-                explainer->trace("Loops -> whiles", with_entry(fn.entry.entry_lines, fn.trace));
-            check_deadline(deadline);
-            local.keep(Stage::Whiles, fn);
-        }
-        // lot 7: python's simplify_trace (make_whiles' end)
-        if (upto >= Stage::Simplified) {
-            at = Stage::Simplified;
-            {
-                // compacted between its rounds past the threshold (the job
-                // owns its context): every other value the job holds a root,
-                // written back whatever happens (a compaction freed the old ones)
-                Roots roots(fn, local);
-                simplify::SimplifyOptions so;
-                so.compact = true;
-                so.compact_roots = roots.values;
-                std::optional<ExplainStages> hook;
-                if (explainer)
-                    hook.emplace(*explainer, &roots.values[2]);  // (fn's entry lines: Roots::hold)
-                simplify::simplify_function(fn, so, hook ? &*hook : nullptr);
+        if (r.joined) {
+            // explored joining more arms of its tests too, in fewer lines:
+            // the text of the two a reader follows better
+            chosen = best_attempt(budget, fn, *ctx, r, deadline);
+            if (chosen && explainer) {
+                // (--explain: made again, explained)
+                if (chosen->joined) {
+                    const std::unique_ptr<vm::VmResult> j = std::move(r.joined);
+                    r = std::move(*j);
+                }
+                chosen.reset();
             }
-            if (explainer) {
-                explainer->trace("final", with_entry(fn.entry.entry_lines, fn.trace));
-                explainer->trace("folded", output::fold(with_entry(fn.entry.entry_lines, fn.trace)));
-            }
-            check_deadline(deadline);
-            local.keep(Stage::Simplified, fn);
+            r.joined.reset();
         }
-        // lot 8: python's Function() - params, payable (the callvalue check
-        // out of the trace), read_only, is_const, getter; fn in place
-        if (upto >= Stage::Analysed) {
-            at = Stage::Analysed;
-            traits::analyse_function(fn, shared_);
-            if (explainer)
-                output::explain_traits(explainer->out, fn, output::TraceContext{&fn, s_.options.db, s_.color});
-            check_deadline(deadline);
-            local.keep(Stage::Analysed, fn);
-        }
+        if (!chosen)
+            make_stages(fn, r, local, at, explainer ? &*explainer : nullptr, deadline);
     } catch (const Timeout&) {
         failed = true;
         message = MSG_FUNCTION_TIMEOUT;
@@ -714,11 +923,18 @@ void Run::run_job(bool internal, u32 i, JobOut& out)
         failed = true;
         message = e.what();
     }
+    if (chosen) {
+        local = std::move(chosen->local);
+        ctx = std::move(chosen->ctx);
+    }
     out.done = !failed;
     out.at = at;
     out.message = std::move(message);
-    if (!failed)
+    if (!failed) {
+        out.internals = !made && (internal || !local.found.empty());
         out.found = std::move(local.found);
+        out.frame = local.frame;
+    }
     if (explainer) {
         out.explain = std::move(explainer->out);
         out.explain_first = explainer->first;
@@ -742,7 +958,8 @@ void Run::run_job(bool internal, u32 i, JobOut& out)
 
 void Run::import_job(Local& local, Context& from, JobOut& out)
 {
-    const u32 wanted = wanted_stages();
+    // (know_calls makes it again from there)
+    const u32 wanted = wanted_stages() | (out.internals ? keep_bit(Stage::Raw) : 0);
     std::lock_guard<std::mutex> lock(import_mutex_);
     // on this thread for the import: a budget of no deadline (the job's may
     // have expired), the contract's context with no limit of its own (what a
@@ -930,11 +1147,6 @@ void Run::contract_phase()
         r.last = Stage::Folded;
         // lot 8: the checked arithmetic of the asts as calls of the
         // contract's SafeMath (python safemath.rewrite: all or nothing)
-        // (the asts before it: what its calls leave read once - inline_word_reads)
-        std::vector<Value> asts[2];
-        for (unsigned k = 0; k < 2; ++k)
-            for (const FunctionInfo& fn : k ? r.internals[f] : r.functions[f])
-                asts[k].push_back(fn.trace);
         try {
             r.safemath = safemath::rewrite(r.functions[f], r.internals[f], shared_);
         } catch (const Error& e) {
@@ -949,11 +1161,16 @@ void Run::contract_phase()
             std::vector<FunctionInfo>& fns = k ? r.internals[f] : r.functions[f];
             for (usize i = 0; i < fns.size(); ++i) {
                 FunctionInfo& fn = fns[i];
+                const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                // (what the fold and lot 8's calls leave read once: the traces before them)
+                const auto word_reads = [&] {
+                    if (const std::vector<FunctionInfo>& was = k ? r.internals[from] : r.functions[from];
+                        !fn.trace.nil() && i < was.size() && !was[i].trace.nil())
+                        fn.trace = output::inline_word_reads(fn.trace, was[i].trace, ctx);
+                };
                 try {
                     if (!fn.trace.nil()) fn.trace = output::inline_gas_reads(fn.trace);
-                    const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
-                    if (!fn.trace.nil() && i < asts[k].size())
-                        fn.trace = output::inline_word_reads(fn.trace, asts[k][i], ctx);
+                    word_reads();
                     if (!fn.trace.nil()) fn.trace = output::typed_log_data(fn.trace, s_.options.db);
                 } catch (const Error&) {
                 }
@@ -970,7 +1187,6 @@ void Run::contract_phase()
                         if (fn.trace != was) {
                             // (`_173 = mem[64]` that one of these names alone
                             // reads now: read in its line)
-                            const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
                             fn.trace = output::inline_word_reads(fn.trace, was, ctx);
                             // (a pointer that starts at one of these names)
                             fn.trace = output::index_pointers(fn.trace);
@@ -982,13 +1198,11 @@ void Run::contract_phase()
                 // still written out again and again, named - but for what an
                 // object's place prints (after those have their names)
                 try {
-                    const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
                     if (!fn.trace.nil()) fn.trace = output::read_selects(fn.trace, ctx);
                     if (!fn.trace.nil()) fn.trace = output::name_repeats(fn.trace, ctx);
                     // (a word of memory one line reads now that what the others
                     // made of it has a name: in it)
-                    if (!fn.trace.nil() && i < asts[k].size())
-                        fn.trace = output::inline_word_reads(fn.trace, asts[k][i], ctx);
+                    word_reads();
                 } catch (const Error&) {
                 }
                 // (r12) and the last one, on the lines as the text prints
@@ -996,6 +1210,11 @@ void Run::contract_phase()
                 const Value ast = fn.trace;
                 try {
                     if (!ast.nil()) fn.trace = output::name_results(ast);
+                } catch (const Error&) {
+                }
+                // ... and a variable set to another's value, that other one
+                try {
+                    if (!fn.trace.nil()) fn.trace = output::one_name(fn.trace);
                 } catch (const Error&) {
                 }
                 // (the report whether or not it was done: a pass that failed

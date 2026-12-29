@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <tuple>
 
+#include "algebra/compare.hpp"
 #include "algebra/facts.hpp"
 #include "mem/why.hpp"
 #include "output/print.hpp"
@@ -1251,11 +1252,12 @@ TEST_CASE("r12 dead writes: the report says each write kept once") {
 }
 
 // Two places nothing orders, k bytes past the one and m past the other, are
-// asked for once and not for each k and m (mem/memory.cpp between): the
-// answers are those of each question asked alone, whatever was asked before
-// - of sums that may wrap too (a word of the calldata nothing bounds), where
-// 0 <= x holds and 32 <= x + 1024 isn't known.
-TEST_CASE("r12 dead writes: a comparison of two places doesn't depend on the ones before it") {
+// told so once for every k and m (mem/memory.cpp unordered): the answers are
+// those of the comparison itself (compare.hpp le), whatever was asked before -
+// of sums that may wrap too (a word of the calldata nothing bounds), where
+// 0 <= x holds and 32 <= x + 1024 isn't known; with conditions that bound one of
+// the two, or compare one of the places asked about.
+TEST_CASE("r12 dead writes: what is told at once of two places is what comparing them says") {
     Fixture fx;
     Vars vars(V("{(setvar tmp1 (add 160 (mem (range 64 32)))) (setvar tmp2 (calldataload 4)) (setvar tmp3 (add 4 (calldataload 4)))}"));
     const std::string m = "(mem (range 64 32))", r = "(mask_shl 251 5 0 (add 31 (calldataload 36)))";
@@ -1286,10 +1288,17 @@ TEST_CASE("r12 dead writes: a comparison of two places doesn't depend on the one
         q.le = le;
         q.meet = meet;
     };
+    // (each comparison made, alone; the ranges as they are told alone)
+    auto compared = [](Value a, Value b, const alg::Facts& f) {
+        const Tri t = alg::le(a, b, alg::memory_top(), nullptr);
+        return t == Tri::True || t == Tri::False ? t : alg::le(a, b, alg::memory_top(), &f);
+    };
     usize open = 0, known = 0;
     for (Asked& q : all) {
         cx().clear_caches();
         ask(q, false);
+        const Tri le = compared(q.a, q.b, *q.f);
+        REQUIRE_MESSAGE(q.le == (le == Tri::Cannot ? Tri::None : le), dump(q.a) << " and " << dump(q.b) << ": " << int(q.le) << " for " << int(le));
         ++(q.le == Tri::None ? open : known);
     }
     CHECK(open > all.size() / 10);
@@ -1309,10 +1318,10 @@ TEST_CASE("r12 dead writes: a comparison of two places doesn't depend on the one
     }
 }
 
-// The same for a write and the ranges live where it is (live.cpp WriteAt),
-// told at once where nothing known is about how the two lie: what it leaves of
-// a range is what it leaves of it where nothing was asked before.
-TEST_CASE("r12 dead writes: what a write leaves of a range doesn't depend on the ones before it") {
+// The same for a write and the ranges live where it is (live.cpp WriteAt): what
+// it leaves of one is what the comparisons of the two say - without facts, with
+// the floors, with the conditions too -, whatever was asked before.
+TEST_CASE("r12 dead writes: what a write leaves of a range is what comparing the two says") {
     using simplify::Known, simplify::LiveMemory, simplify::LiveRange;
     Fixture fx;
     Vars vars(V("{(setvar tmp1 (add 160 (mem (range 64 32)))) (setvar tmp2 (calldataload 4)) (setvar tmp3 (mem (range 64 32)))}"));
@@ -1351,10 +1360,37 @@ TEST_CASE("r12 dead writes: what a write leaves of a range doesn't depend on the
         for (const LiveRange& x : live.ranges()) is.second.emplace_back(x.start, x.len);
         return is;
     };
+    // (what the comparisons say of a range with an end; not with values)
+    auto compared = [](const Asked& q) {
+        std::vector<std::pair<Value, Value>> left{{q.r.start, q.r.len}};
+        alg::Facts f = q.k->floors ? *q.k->floors : alg::Facts{};
+        std::vector<alg::Facts> facts{alg::Facts{}, f};
+        for (const alg::Facts* c : {q.k->tests, &q.r.when})
+            if (c) c->each_newest_first([&](const alg::Fact& x) {
+                f = f.with(x);
+                return true;
+            });
+        facts.push_back(f);
+        const Value range = mem::make_range(q.r.start, q.r.len);
+        for (const alg::Facts& x : facts)
+            if (mem::overlaps(q.w, range, &x) == Tri::False) return std::pair{false, left};
+        for (const alg::Facts& x : facts) {
+            const auto parts = mem::survivors(range, q.w, &x);
+            if (parts.size() == 1 && parts[0] == range) continue;
+            left.clear();
+            for (Value p : parts) left.emplace_back(p[0], p[1]);
+            break;
+        }
+        return std::pair{true, left};
+    };
     usize whole = 0, cut = 0, apart = 0;
     for (Asked& q : all) {
         cx().clear_caches();
         std::tie(q.met, q.left) = ask(q);
+        if (!q.r.len.nil() && q.k->values.nil()) {
+            const auto [met, left] = compared(q);
+            REQUIRE_MESSAGE((met == q.met && left == q.left), dump(q.w) << " and " << dump(q.r.start) << ", " << dump(q.r.len) << ": " << q.met << " for " << met);
+        }
         const bool same = q.left.size() == 1 && q.left[0] == std::pair{q.r.start, q.r.len};
         ++(!q.met ? apart : same ? whole : cut);
     }
@@ -1473,6 +1509,26 @@ TEST_CASE("r12 dead writes: the entry's writes the body reads") {
     // (written before what may be read anywhere)
     CHECK(shown("{(setmem (range 64 32) (sized 32 256)) (return (mem (range (calldataload 4) 32)))}") ==
           V("[(setmem (range 0 32) (sized 32 5))]"));
+    // (past a loop: read by its body, by what follows it, by neither - the
+    // word is written by each iteration before it reads it -; by its test)
+    auto loop = [&](const std::string& test, const std::string& body, const std::string& after) {
+        return shown(("{(while " + test + " {" + body + " (continue loopid1 [(setvar loop1 (add 1 loop1))])} loopid1 [(setvar loop1 0)]) " + after + "}").c_str());
+    };
+    const std::string few = "(lt loop1 (and 3 (calldataload 4)))", word = "(setmem (range 64 32) (sized 32 loop1))", read = "(log0 (mem (range 64 32)))";
+    CHECK(loop(few, read, "(stop)") == V("[(setmem (range 64 32) (sized 32 128))]"));
+    CHECK(loop(few, word + read, "(stop)") == V("[]"));
+    CHECK(loop(few, word, read + "(stop)") == V("[(setmem (range 64 32) (sized 32 128))]"));
+    CHECK(loop("(lt loop1 (mem (range 0 32)))", word, "(stop)") == V("[(setmem (range 0 32) (sized 32 5))]"));
+    // (left by a BREAK before the iteration writes it, read by what follows)
+    CHECK(loop(few, "(if (lt 1 loop1) {(break loopid1)} {})" + word, word + read + "(stop)") == V("[]"));
+    CHECK(loop(few, "(if (lt 1 loop1) {(break loopid1)} {})" + word, read + "(stop)") == V("[(setmem (range 64 32) (sized 32 128))]"));
+    // (the branch that writes the word moves a variable to the scratch one,
+    // read at it past the branches - or where that branch wasn't taken alone)
+    const std::string moved = "{(setvar tmp1 256) (if (calldataload 4) {(setmem (range 64 32) (sized 32 1)) (setvar tmp1 0)} {})";
+    CHECK(shown((moved + " (return (mem (range tmp1 32)))}").c_str()) == V("[(setmem (range 0 32) (sized 32 5))]"));
+    CHECK(shown((moved + " (if (calldataload 4) {} {(return (mem (range tmp1 32)))}) (stop)}").c_str()) == V("[]"));
+    CHECK(shown("{(setvar tmp1 (add 256 (and 0xe0 (calldataload 4)))) (if (calldataload 36) {(setmem (range 64 32) (sized 32 1)) (stop)} {})"
+                " (return (mem (range tmp1 32)))}") == V("[]"));
 }
 
 // ---- random traces ----------------------------------------------------------------------------------------
@@ -1779,6 +1835,38 @@ TEST_CASE("r12 dead writes: random traces run the same without them") {
     CHECK(kept[0] < kept[2]);
     CHECK(kept[0] > 0);
     CHECK(bugs * 4 < n);
+}
+
+// What was written before them, where no line of theirs is said to read it
+// (entry_writes_read: asked going down from the write, then backward): the
+// same without it.
+TEST_CASE("r12 dead writes: random traces run the same without what the entry wrote for no one") {
+    const char* more = std::getenv("PANORAMIX_DEAD_WRITES");
+    const u64 n = more ? std::strtoull(more, nullptr, 10) : 1500;
+    u64 all = 0, kept = 0, none = 0;
+    for (u64 seed = 0; seed < n; ++seed) {
+        Fixture fx;
+        const Value t = Traces(seed * 1000003 + 41).make();
+        // (its first line, the pointer's word, and a scratch word)
+        const Value entry = mk_list({t[0], V(seed % 3 ? "(setmem (range 0 32) (sized 32 77))" : "(setmem (range 32 64) (data (sized 32 5) (sized 32 9)))")});
+        const Value body = mk_trace(t.args().subspan(1));
+        const Value read = simplify::entry_writes_read(entry, body);
+        const auto run = [&](Value before) {
+            std::vector<Value> lines(before.begin(), before.end());
+            lines.insert(lines.end(), body.begin(), body.end());
+            return mk_trace(std::span<const Value>(lines));
+        };
+        const Value made[1] = {run(read)};
+        bool bug = false;
+        const usize k = other_run(run(entry), made, 12, &bug);
+        REQUIRE_MESSAGE(k == 1, "trace " << seed << ": " << dump(read) << " of " << dump(entry) << "\n" << dump_trace(body));
+        all += entry.size();
+        kept += read.size();
+        none += read.size() == 0;
+    }
+    MESSAGE("entry writes " << all << " -> " << kept << ", none for " << none << " of " << n);
+    CHECK(none > n / 20);
+    CHECK(kept > n / 4);
 }
 
 // The whole simplifier on them - its rounds with the quick walk, then with the

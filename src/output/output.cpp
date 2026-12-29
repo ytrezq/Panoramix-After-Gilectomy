@@ -87,7 +87,7 @@ bool prints_name(Value e, const TraceContext& ctx)
     return Printer(o, env).names(e);
 }
 
-std::optional<Choice> choice_of(Value e) { return as_choice(e); }
+std::optional<Choice> choice_of(Value e, const SafeMathTable* t) { return as_choice(e, t); }
 
 std::vector<Value> Choice::printed() const
 {

@@ -158,8 +158,14 @@ Out function_text(const driver::ContractResult* r, const FunctionInfo& fn, const
                 o.put(", ");
             o.put(std::format("_param{}", k + 1));
         }
-        o.put("): ");
-        o.col(Col::gray, std::format("# recursive, a call takes {} of the 1024 words of the stack", rec ? rec->frame : 0));
+        o.put("):");
+        // (one that calls itself, or one called from too many places to print
+        // at each: vm.hpp InternalEntry)
+        if (!rec || rec->frame) {
+            o.put(" ");
+            o.col(Col::gray,
+                  std::format("# recursive, a call takes {} of the 1024 words of the stack", rec ? rec->frame : 0));
+        }
         o.put('\n');
     } else if (fn.is_const) {
         // const name = what it returns (a return's data)

@@ -235,18 +235,24 @@ Tri overlaps(Value r1, Value r2, const alg::Facts* facts = nullptr);
 // facts' floors, Top::Memory)
 Tri at_most(Value a, Value b, const alg::Facts* facts = nullptr);
 // A place v as a base and a number of bytes past it, 0 to 2^40: v itself the base
-// where it has no such number. NIL base: none that is steady (alg::steady) -
-// what the comparisons say of two places without facts depends on their
-// difference alone only where both have one.
+// where it has no such number. NIL base: it isn't steady (alg::steady).
 struct Place {
     Value v, base;
     i64 at = 0;
 };
 Place place(Value v);
-// Nothing orders a and b, whatever their variables: pos_le says neither a <= b
-// nor b <= a, nor a contrary of those - answered at once for the places of two
-// bases asked before nearer and further. (false where a base is NIL.)
-bool unordered(const Place& a, const Place& b);
+// What conditions say that may order two places: the variables, the leaves
+// and the reads of what they bound below 2^62; the sides of the comparisons
+// of two words. (LISTs, by their raw words; NIL: none.)
+struct Known {
+    Value capped, sides;
+};
+Known known_of(const alg::Facts& conditions);
+// Nothing orders a and b, where conditions hold that say no more than known:
+// pos_le knows neither a <= b nor b <= a, nor that one of them is not. The
+// words of two buffers, whatever the numbers of bytes: there is a word up to
+// 2^64 in the one and one in the other that nothing bounds (alg::loose_terms).
+bool unordered(const Place& a, const Place& b, std::span<const Known> known = {});
 // Every byte of inner is a byte of outer (python range_contains): True for
 // sure (inner empty, or within outer), False when a byte of inner is outside
 // outer for sure, None when it depends.
