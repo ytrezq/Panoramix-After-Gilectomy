@@ -335,7 +335,7 @@ RAW_FORMS = ('raw_revert', 'raw_return', 'raw_args', 'raw_fn', 'raw_log', 'ptr_d
 # RAW_SLOTS (r12): each with the others - a slot written as its hash or its sum
 # is as raw by the name of it: a line `_7 = sha3(caller, 5)` and four accesses
 # `stor[_7 + 1]` are four more of slot_vars and four fewer of slot_hashes
-RAW_SLOTS = ('slot_vars', 'slot_hashes', 'slot_consts', 'slot_sums')
+RAW_SLOTS = ('slot_vars', 'slot_hashes', 'slot_consts', 'slot_sums', 'slot_words')
 # (r12) the lines of `def storage` that are one kind of variable's, and what
 # they are some of: more of them are no regression where as many are declared
 # that weren't (accesses printed raw before)
@@ -667,6 +667,12 @@ PATTERN_RULES = [
     Pattern('slot_sums', 0, 0.0, 'storage accesses at a slot written as a sum (stor[(x << 96) + 64])',
             r'\bstor\[\((?![^\[\]]*\bsha3\()(?![^\[\]]*(?:\]\[| len ))', 'code',
             'stor[(caller << 96) + idx + 64] = 0', 'stor[(caller << 96) + idx + 64 len 2] = 0'),
+    # ... and one at a slot the memory holds, the data of what is there among
+    # them: `stor[mem[0]].words[1]` is `stor[sha3(mem[0]) + 1]` as slot_hashes
+    # counts it (storage/forms.cpp, data_place)
+    Pattern('slot_words', 0, 0.0, 'storage accesses at a slot read from the memory (stor[mem[0]])',
+            r'\bstor\[(?:[^\[\]]* \+ )?mem\[', 'code',
+            'stor[mem[0]].words[1] = 5', 'stor[_1].words[mem[0]] = 5'),
     # Round 12, package 6: a power as the loop that computes it - the base
     # squared, the exponent halved, each product checked: 299 of c00003's
     # 334 loops, 2,870 in 120 texts - the power it is, with the bound of its

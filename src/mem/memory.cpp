@@ -2733,7 +2733,7 @@ std::optional<TimesByte> times_byte(Value e) {
 
 // whether the value of the store a may read bits the store b writes (of
 // its slot, or of one that may be it) - python store_reads_written
-bool store_reads_written(Value a, Value b) {
+bool store_reads_written(Value a, Value b, bool (*apart)(Value, Value)) {
     const Value bsize = b[0], boff = b[1], bslot = b[2];
     const Value v = a[3];
     if (!v.has_flags(F_STORAGE)) return false;
@@ -2754,7 +2754,7 @@ bool store_reads_written(Value a, Value b) {
         }
         if (x.is(Op::STORAGE, 3)) {
             auto d = alg::const_diff(x[2], bslot);
-            if (!(d && *d != kZero)) {
+            if (!(d && *d != kZero) && !(apart && apart(x[2], bslot))) {
                 if (!x[0].is_small() || !x[1].is_small() || !bsize.is_small() || !boff.is_small()) return true;
                 const i64 roff = std::max<i64>(0, x[1].small_val()) + from;
                 const i64 rsize = std::min(x[0].small_val() - from, taken), off = boff.small_val(), size = bsize.small_val();
@@ -2844,7 +2844,7 @@ SmallVec<Value, 8> merge_zeros(std::span<const Value> stores, const Facts* facts
 
 }  // namespace
 
-SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
+SmallVec<Value, 4> split_store(Value line, const Facts* facts, bool (*apart)(Value, Value)) {
     SmallVec<Value, 4> one{line};
     if (!line.is(Op::STORE, 4)) return one;
     if (auto r = byte_field_store(line)) return SmallVec<Value, 4>{*r};
@@ -2894,7 +2894,7 @@ SmallVec<Value, 4> split_store(Value line, const Facts* facts) {
         return SmallVec<Value, 4>{l};
     }
     SmallVec<Value, 8> merged = merge_zeros(res.span(), facts);
-    auto ordered = in_order(merged.span(), [](Value a, Value b) { return store_reads_written(a, b); });
+    auto ordered = in_order(merged.span(), [apart](Value a, Value b) { return store_reads_written(a, b, apart); });
     if (!ordered) return one;
     return *ordered;
 }

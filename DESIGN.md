@@ -1975,8 +1975,15 @@ _33`, `_12 = s` - have one T, and such a SETVAR moves the key as it moved
 the slot. The hole is the longest key that qualifies, one read from the
 memory before any other; a key over 28 characters, over 20 when it reads the
 storage, or one read from the memory, is carried even where it could be
-written out - each access would repeat it. Only where slots read the variable in more lines than anything
-else does: those print its hash.
+written out - each access would repeat it.
+
+The lines that read X for something else than a slot - mostly the scratch word
+of the next hash, `mem[32] = _397` - are marked: `LOC(T[X])`, the same number.
+The analysis writes a mark as the place it is where it proves one, `mem[32] =
+stor6[_397].slot` (`FormRewrite`, `slot_place`), else as the hash. Each such
+line costs that name's length, and X stays where they cost more than its slots
+are worth (`drop_others`); an array's walk, whose end is compared with a hash,
+is priced by that hash.
 
 A variable that is a slot of one array's data each time it is set is the
 index of its element (`index_forms`): one that walks it, `t = keccak(2) + 3
@@ -1987,14 +1994,22 @@ raw, `stor[_24].field_160`, is a variable of elements of two mappings, or of
 one of two members of a struct - its slots a constant apart, no index in
 any -: a storage pointer in the source too. Where either word of the hash may
 be the slot - `keccak(0 . _8)`, `_8` itself a mapping's - both readings are
-tried: the one every value of the variable has is the one.
+tried: the one every value of the variable has is the one. At an access, `_8`
+is the slot when it is a place each time it is set and the hash it holds has
+its slot last, as `keccak(0 . _8)` has it then (`Values::slot_first`): the
+order comes from the code's own hashes, never from a language.
 
 What such a variable is set to is the slot of a place still, one on each
 path: `_24 = stor3[_param1].slot`, `_24 = stor4[_param1].slot`, and
 `stor[_24].field_160` where it is read (`SLOT_OF`, `slots_named`) - which
-mapping and which key, each proven to be at the slot. A number is one only
-where each of the variable's is a variable's slot and nothing is added to it:
-else it may be an index.
+mapping and which key, each proven to be at the slot. A variable such a pointer
+is a copy of is one too. The slot is marked at the line that sets it, with what
+the variables in it hold *there* (`Held::marked`: a walk of the function's
+trace, as for its accesses): `_291 = _39 + 2`, _39 the element's slot, is
+`_291 = proposalVotes[_param1].field_512.slot`; one line at two points may be
+two places. A number is one only where each of the variable's is a variable's
+slot, nothing is added to it and no other variable takes it: else it may be an
+index.
 
 A mapping at a slot a variable holds - `votes = kind ? _votes : _props`,
 that is `_2 = stor65.slot` or `stor7.slot`, and `keccak(user . _2)` - is no
@@ -2050,11 +2065,14 @@ word the code reads only whole, and puts at once each time, one value there
 and numbers in its other bits - a hash's 240 bits under a version -, is one
 variable (`one_word`), what the split took apart or-ed again (`regroup.cpp`:
 the parts cover the word, none reads the slot, so that one write of their or
-leaves what they left). A number put in a bytes' slot stays the parts its split
-made - `uint8(name) = 16`, `name.field_192 = 'ostiumLP'`, a short string and
-twice its length -, or is one word where a line writes the slot whole: cut at the
-bit that says which form it is, it is neither. A word, or a field of it, stored back as it is beside
-another store of the slot has no line. A word a variable holds for one of its fields - each use
+leaves what they left). A number put in the slot of a bytes or a string that is
+1 to 31 bytes as they are kept there - them, zeroes, twice as many in the last
+byte (`short_bytes`) - is those bytes, `name[all] = 'ostiumLP'`:
+`SET(SALL(name), bytes)`, the same word stored, the place proven as any other
+(`text_form`). Another number stays the parts its split made, or is one word
+where a line writes the slot whole: cut at the bit that says which form it is, it
+says nothing. A word, or a field of it, stored back as it is beside another store
+of the slot has no line. A word a variable holds for one of its fields - each use
 takes the same one, or tests it where it is, zero or not - is that field
 (`NarrowVars`); one held for several, each use within one variable of the
 slot, is a variable for each (`parts.cpp`): `_25 = stor[3]` with
@@ -2122,7 +2140,10 @@ the i-th slot of the data, whatever the type says is in it), and a range of
 them `stor11.words[i len n]`; so is an access of such a slot that takes no
 element's bits - a loop that copies an array eight elements at a time, a
 write under a mask that moves - and a range of a struct's slots, copied whole,
-`stor23[pid].words[0 len 3]`. A loop that writes slots up to an
+`stor23[pid].words[0 len 3]`. The data of a list, or a string, at a slot a
+variable holds, keccak(_149) + i, are so the words of what is there:
+`stor[_149].words[i]`, `stor[_149].words[0 len stor[_149]]` (`data_place`: the
+slot by definition, whatever `stor[_149]` is). A loop that writes slots up to an
 end - the rest of an array cleared, `for (p = first; p < end; ++p)` - makes
 max(first, end) - first of them, modulo 2^256 (`storage/ends.cpp`); with both
 slots of one array, `SLOTS_TO(first, end)` prints the two elements: `name[i
@@ -2149,8 +2170,8 @@ written whole).
 
 The accesses become the printer's forms - `SV(Name(STORVAR, i))`,
 `SI(base, key)`, `SL`, `SBL`, `SF(base, n)`, `SR(slot)` locations;
-`ST(size, loc, width)` reads, `SET` writes, `SALL(loc)` bytes - each
-checked: by `storage::locate`, which the trace machine runs too, the form
+`ST(size, loc, width)` reads, `SET` writes (of an `ST`, of an `SALL`),
+`SALL(loc)` bytes - each checked: by `storage::locate`, which the trace machine runs too, the form
 must denote the access's slot and bits for every value of what they are
 made of - proven (`storage/check.cpp`: both places as expressions, a hash
 of constant bytes computed, a hash's DATA operands flat, then the same

@@ -32,6 +32,11 @@ struct Access {
 // STORAGE_RANGE): that of the first slot's; nullopt: v is something else
 std::optional<Access> words_access(Value v);
 
+// the bytes a word is, at the slot of a `bytes` or a `string`, as solidity
+// keeps those of 1 to 31: them first, zeroes, twice as many in its last byte -
+// 'ostiumLP', zeroes, 16 -: SIZED(n, them). NIL: another word
+Value short_bytes(Value word);
+
 // python find_accesses' False / "const" / True
 enum class Written : u8 { No, Const, Yes };
 
@@ -64,6 +69,22 @@ public:
     // each write of it is one of the writes side by side that put the whole
     // word there: what a split made of one write
     bool whole_word(usize i) const noexcept { return !alone_[i]; }
+    // values as wide as it are read from it on, as many to a slot as it holds
+    // (WORDS, Packed): the first element of an array of them
+    bool packed(usize i) const noexcept { return packed_[i]; }
+    void pack(const Access& a) {
+        if (const auto i = index(a)) packed_[*i] = true;
+    }
+    // a number the code computes is written there, a sum, a product
+    bool computed(usize i) const noexcept { return computed_[i]; }
+    void compute(const Access& a) {
+        if (const auto i = index(a)) computed_[*i] = true;
+    }
+    // each value written there is 0 or 1
+    bool truth(usize i) const noexcept { return !number_[i]; }
+    void number(const Access& a) {
+        if (const auto i = index(a)) number_[*i] = true;
+    }
     std::optional<usize> index(const Access& a) const noexcept {
         if (const u32* k = map_.find(a.key())) return *k - 1;
         return std::nullopt;
@@ -79,7 +100,7 @@ private:
     std::vector<bool> whole_;  // (a value written there stays one)
     std::vector<bool> read_;
     std::vector<Range> together_;
-    std::vector<bool> alone_;
+    std::vector<bool> alone_, packed_, computed_, number_;
     Memo<Key3, u32> map_;  // key -> index + 1
 };
 
@@ -304,6 +325,9 @@ struct RootAccess {
     bool read = true;  // it is read (Accesses::read)
     Range together{0, 0};  // the bits its numbers are written over (Accesses::together)
     bool whole_word = false;  // written only as a part of the whole word (Accesses::whole_word)
+    bool packed = false;      // the first of values packed in its slot and the next (Accesses::packed)
+    bool computed = false;    // a number the code computes is written there (Accesses::computed)
+    bool truth = true;        // each value written there is 0 or 1 (Accesses::truth)
 };
 
 // python typeof() (an Error when it can't: python's exceptions there)
@@ -336,6 +360,12 @@ struct FormCtx {
 };
 // python form(base, t, st, size, off); NIL: Fail
 Value form(const FormCtx& c, Value base, u32 type, std::span<const Step> st, i64 size, Value off);
+// keccak(x) + i, x no number: the word i of the data of what is at the slot x -
+// an array's, a string's, at a slot a variable holds -, stor[x].words[i]:
+// SW(SR(x), i). NIL: no such slot
+Value data_place(Value slot);
+// where a raw access is: data_place's, or SR(slot)
+Value raw_place(Value slot);
 // python raw(size, off, idx, write) for a read; the target of a write
 // (NIL: the whole word, set with the bits around kept - python's merged)
 Value raw_read(Value size, Value off, Value idx);
