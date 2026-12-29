@@ -1983,7 +1983,12 @@ Range range(Value v, Top top, const Facts* facts) {
     // floor it)
     const bool floors = is_memory(top) && facts && facts->any_floor();
     if (floors) v = floored(v, *facts);
-    return RangeQuery(facts, {&v, 1}, floors).range(v, top);
+    Range r = RangeQuery(facts, {&v, 1}, floors).range(v, top);
+    // (r12: and with the least values of the function, what both say)
+    if (is_memory(top) && facts && least_values_on())
+        if (const Value w = lowered(v); w != v)
+            if (const auto both = r.meet(RangeQuery(nullptr, {&w, 1}).range(w, top))) r = *both;
+    return r;
 }
 Range signed_range(Value v, Top top, const Facts* facts) { return RangeQuery(facts, {&v, 1}).signed_range(v, top); }
 Range word_diff(Value a, Value b, Top top, const Facts* facts) {

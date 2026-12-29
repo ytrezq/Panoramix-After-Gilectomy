@@ -478,6 +478,7 @@ private:
         auto on = [&](u32 bit) { return (p & bit) != 0; };
         const loops::RewriteOptions lo{opts_.dubious, {}, false};
         u32 whole = 0;  // (the times whole_products changed something)
+        settled_ = false;
         for (u32 round = 0; round < opts_.max_rounds && !timed_out(); ++round) {
             const Value old = trace;
             if (round > 0) retell(trace);
@@ -519,6 +520,9 @@ private:
                 trace = step(pass(11, 9, trace, loops::flag_tests), ExplainStage::MoveLoopIndexes);
             }
             if (trace == old) {
+                // (r12: by the values of a round before the last changes: once
+                // more, by the trace's own)
+                if (retell(trace, true)) continue;
                 // (r12: what the rounds left, a whole product divided by hand
                 // read for its quotient - then the rounds again, without the
                 // steps nothing reads; once these are gone the two ways to a
@@ -761,16 +765,21 @@ private:
     // path and 192 on the other: between the two, wherever it is read. What
     // the passes made of their inputs with the other values is forgotten, so
     // the last round, which changes nothing, decides everything with what its
-    // trace says; kRetells times at most (each forgets the caches).
-    void retell(Value trace) {
-        if (retold_ >= kRetells || !(opts_.passes & P_RETELL)) return;
+    // trace says; kRetells times at most (each forgets the caches) - and once
+    // more where the rounds end with others than those told (settle): a length
+    // checked in a form the trace had only after the last time was no small word
+    // there, and the loop that copies as many bytes stayed one.
+    bool retell(Value trace, bool settle = false) {
+        if ((settle ? settled_ : retold_ >= kRetells) || !(opts_.passes & P_RETELL)) return false;
         std::vector<std::pair<Value, Value>> values = variable_values(trace);
-        if (values == told_) return;
+        if (values == told_) return false;
         told_ = std::move(values);
-        ++retold_;
+        if (settle) settled_ = true;
+        else ++retold_;
         tell_variables(trace, told_);
         note_told(told_);
         for (Last& l : last_) l = Last{};
+        return true;
     }
     static constexpr u32 kRetells = 4;
     // What the pass f makes of the trace, or the trace as it was where an
@@ -856,6 +865,7 @@ private:
     Last last_[13];
     std::vector<std::pair<Value, Value>> told_;
     u32 retold_ = 0;
+    bool settled_ = false;  // (the values told where the rounds at hand ended)
 };
 
 }  // namespace

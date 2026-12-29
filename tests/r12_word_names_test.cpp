@@ -8,7 +8,9 @@
 //   (output/ast.cpp);
 // - the name made for a sum of positions, and a pointer two paths moved, which
 //   have the sum's floor;
-// - an array's element read back as the calldata's, named as the word of memory.
+// - an array's element read back as the calldata's, named as the word of memory;
+// - a test of such a name asked again after any number of others, decided
+//   (conds.cpp).
 #include "r8_support.hpp"
 
 #include "output/output.hpp"
@@ -131,4 +133,52 @@ TEST_CASE("r12 word names: a name the two arms of an if read, the arms one line"
     CHECK_MESSAGE(one.find("_1") == std::string::npos, one);
     // (two lines that read it: named)
     CHECK_MESSAGE(two.find("_1 = mem[64]") != std::string::npos, two);
+}
+
+TEST_CASE("r12 word names: the test of a name asked again is decided, however many others came between") {
+    Fixture fx;
+    // `_1 = mem[0]`, `if not _1: revert with 1`, 100 tests of the calldata, `if not _1: revert with 2`
+    const std::string head = "{(setmem (range 0 32) (calldata_bytes 4 32)) (setvar tmp1 (mem (range 0 32))) (if (iszero tmp1) {(revert (sized 32 1))} {})";
+    const std::string again = " (if (iszero tmp1) {(revert (sized 32 2))} {})", out = " (return (sized 32 tmp1))}";
+    const auto others = [](const char* what) {
+        std::string r;
+        for (int k = 0; k < 100; ++k) {
+            const std::string at = "(calldataload " + std::to_string(68 + 32 * k) + ")";
+            r += what == std::string("ifs") ? " (if (gt " + at + " 5) {(store 256 0 1 " + at + ")} {(store 256 0 2 " + at + ")})"
+                                             : " (if (gt " + at + " 5) {(revert None)} {})";
+        }
+        return r;
+    };
+    const auto asked = [](const std::string& text) {
+        const Value t = V(text), u = simplify::cleanup_conds(t);
+        CHECK_MESSAGE(same_runs(t, u), dump_trace(t) << "\n->\n" << dump_trace(u));
+        int n = 0;
+        const auto walk = [&](const auto& self, Value l) -> void {
+            if (l.is(Op::REVERT, 1) && l[0] == V("(sized 32 2)")) ++n;
+            if (l.is_expr() || l.is_list())
+                for (Value a : l.args()) self(self, a);
+        };
+        walk(walk, u);
+        return n;
+    };
+    CHECK(asked(head + again + out) == 0);
+    CHECK(asked(head + others("reverts") + again + out) == 0);
+    CHECK(asked(head + others("ifs") + again + out) == 0);
+    // (as one of the words an `and` says aren't 0; in a loop that leaves the name as it is)
+    CHECK(asked("{(setmem (range 0 32) (calldata_bytes 4 32)) (setvar tmp1 (mem (range 0 32))) (if (and (bool tmp1) (lt (calldataload 36) 7)) {} {(revert None)})" +
+                others("reverts") + again + out) == 0);
+    CHECK(asked(head + others("reverts") + " (while (lt loop1 3) {" + again + " (store 256 0 loop1 1) (continue 1 [(setvar loop1 (add 1 loop1))])} 1 [(setvar loop1 0)])" + out) == 0);
+    // the name given another word since, on every path or on one; in the loop, by the loop
+    const std::string other = "(setvar tmp1 (calldataload 36))";
+    CHECK(asked(head + others("reverts") + " " + other + again + out) == 1);
+    CHECK(asked(head + others("reverts") + " (if (calldataload 4) {" + other + "} {})" + again + out) == 1);
+    CHECK(asked(head + others("reverts") + " (while (lt loop1 3) {" + again + " " + other +
+                " (continue 1 [(setvar loop1 (add 1 loop1))])} 1 [(setvar loop1 0)])" + out) == 1);
+    // - by the value the loop starts it with
+    CHECK(asked("{(setvar loop2 (calldataload 36)) (if (iszero loop2) {(revert None)} {})" + others("reverts") +
+                " (while (lt loop1 3) {" + "(if (iszero loop2) {(revert (sized 32 2))} {})" +
+                " (store 256 0 loop1 1) (continue 1 [(setvar loop1 (add 1 loop1))])} 1 [(setvar loop1 0) (setvar loop2 0)]) (stop)}") == 1);
+    // tested on one of two paths alone
+    CHECK(asked("{(setmem (range 0 32) (calldata_bytes 4 32)) (setvar tmp1 (mem (range 0 32))) (if (calldataload 36) {(if (iszero tmp1) {(revert None)} {})} {(store 256 0 1 1)})" +
+                others("reverts") + again + out) == 1);
 }

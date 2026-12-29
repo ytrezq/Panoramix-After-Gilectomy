@@ -648,7 +648,7 @@ Tri slots_may_alias(Value a, Value b) {
 // as their floors plus d >= 0)
 bool mem_may_overlap(Value w, Value r, const alg::Facts* facts) {
     if (overlaps(w, r) == Tri::False) return false;
-    if (!facts || facts->empty()) return true;
+    if (!facts || (facts->empty() && !alg::least_values_on())) return true;
     return mem::overlaps(w, r, facts) != Tri::False;
 }
 
@@ -778,7 +778,7 @@ bool changes(const EffectSummary& w, const EffectSummary& r) {
 }
 
 bool changes(const EffectSummary& w, const EffectSummary& r, const alg::Facts* facts) {
-    if (!facts || facts->empty()) return changes(w, r);
+    if (!facts || (facts->empty() && !alg::least_values_on())) return changes(w, r);
     return classes_meet(w.writes, w.writes_any, true, w, r.reads, r.reads_any, false, r, facts);
 }
 

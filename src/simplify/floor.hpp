@@ -158,6 +158,13 @@ bool scope_word(u64 a);
 // scope, and of a name that trace doesn't set)
 bool scope_no_place(Value name);
 
+// (r12) trace with the reads of the words that hold one word wherever it reads
+// them as that word (bounds.hpp LeastValue::exact): a field of an object given
+// another's place once, `mem[mem[_12 + 64] + 32]` where every read of `mem[_12
+// + 64]` comes past `mem[_12 + 64] = _12 + 128` and no write reaches it, is
+// `mem[_12 + 160]`
+Value told_exactly(Value trace);
+
 // The words whose floors may decide something in a pass over `trace` (a
 // function's): floored() reads a word's floor only where an expression
 // reads the word, and the walks decide about the trace's expressions (and
@@ -166,8 +173,9 @@ bool scope_no_place(Value name);
 // Outside every scope (the tests), every word's.
 class FloorScope {
 public:
-    // (more: the addresses of other words to make floors for)
-    explicit FloorScope(Value trace, std::span<const u64> more = {});
+    // (more: the addresses of other words to make floors for; least, r12: with
+    // the least values of the trace, bounds.hpp, too)
+    explicit FloorScope(Value trace, std::span<const u64> more = {}, bool least = true);
     ~FloorScope();
     FloorScope(const FloorScope&) = delete;
     FloorScope& operator=(const FloorScope&) = delete;
