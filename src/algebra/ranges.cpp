@@ -1279,6 +1279,31 @@ struct RangeQuery::Impl {
         }
         return true;
     }
+    std::vector<LooseTerms> loose_terms(Value a, Value b, Top top) {
+        static constexpr XInt kFar = xi_pow2(41), kLoose = xi_pow2(63);
+        std::vector<LooseTerms> all;
+        for (Rd rd : kReadings) {
+            Lin la, lb;
+            expand(a, kOne, rd, Md::Word, top, la);
+            expand(b, kOne, rd, Md::Word, top, lb);
+            const u32 masks = la.masks + lb.masks;
+            lb.add_c(xneg(la.c));
+            for (const LinItem& it : la.items) lb.add(it.key, it.atom, it.off, xneg(it.k));
+            if (la.overflow || lb.overflow) return {};
+            const XRange d = lin_range(lb, top);
+            if (!(d.lo.inf || d.lo < xneg(kFar)) || !(d.hi.inf || kFar < d.hi)) return {};
+            LooseTerms t;
+            for (const LinItem& it : lb.items) {
+                if (it.k.zero() || it.off >= 0) continue;
+                const XRange r = atom_range(it, top);
+                if (r.hi.inf || !(r.hi < kLoose)) (it.k.neg() ? t.down : t.up).push_back(it.atom);
+            }
+            if (t.up.empty() || t.down.empty()) return {};
+            all.push_back(t);
+            if (masks == 0) break;
+        }
+        return all;
+    }
 };
 
 // python unchecked(t, _VARIABLES, _SMALL), remembered (only what holds
@@ -1550,6 +1575,7 @@ SignRange RangeQuery::int_diff_sign(Value a, Value b, Top top) {
     return sign_of(guarded([&] { return impl_->int_diff(a, b, top); }, xr_all()));
 }
 bool RangeQuery::steady(Value v, Top top) { return impl_->steady(v, top); }
+std::vector<LooseTerms> RangeQuery::loose_terms(Value a, Value b, Top top) { return impl_->loose_terms(a, b, top); }
 u32 RangeQuery::range_bits(Value v, Top top) {
     const XRange r = guarded([&] { return impl_->word(v, top); }, xr_word());
     return std::min<u32>(256, bitlen(r.hi));
@@ -1634,6 +1660,13 @@ bool steady(Value v, Top top) {
         return RangeQuery().steady(v, top);
     } catch (const DepthLimit&) {
         return false;  // (too deep for the stack)
+    }
+}
+std::vector<LooseTerms> loose_terms(Value a, Value b, Top top) {
+    try {
+        return RangeQuery().loose_terms(a, b, top);
+    } catch (const DepthLimit&) {
+        return {};
     }
 }
 

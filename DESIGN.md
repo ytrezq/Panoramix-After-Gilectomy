@@ -446,8 +446,11 @@ value of its leaves, so `x + 1 > x` stays undecided until something like
 guarantees (calldatasize, gas, msize below 2^64) and is all the VM's
 pruning uses; `Top::Memory` adds that a memory address's words are below
 2^64 but what the contract is given unchecked. Decisions are `Tri`.
-`Facts` - a path's conditions, known memory, bit lengths - are a
-persistent list in the arena: a child path adds one in O(1). A variable's
+`Facts` - a path's conditions, known memory, bit lengths - are
+persistent lists in the arena: a child path adds one in O(1). The floors of
+the simplifier's walks are a list of their own: a walk takes the conditions a
+line leaves and the floors after it from two sets of facts at every line, for
+nothing so, and what depends on the floors alone is remembered by them. A variable's
 value enters a decision only when stable (one value, no state read).
 
 **The memory model** (lot 4, `src/mem/memory.hpp`). Every byte element
@@ -1738,13 +1741,14 @@ live. It says now what a range is before each line, or a bound of it:
   with them the answers remembered.
   Most of what is asked compares the words of a buffer with those of another
   one that nothing places from it, and has no answer - found so after all the
-  ways to one. `a + k <= b + m` is known the sooner the less `k - m` is, its
-  contrary the more: where neither is for two such differences, neither is
-  between them (`mem/memory.cpp` `between`, for every pass that compares
-  places), and a write and a range that no condition is about and that nothing
-  orders are told apart from the others by a few looks (`WriteAt::unrelated`).
-  That needs sums which never wrap, whichever way the ranges read them
-  (`alg::steady`): of one that may, `0 <= x` is known and `32 <= x + 1024` isn't.
+  ways to one. What keeps them so is seen once for the two buffers: their
+  difference adds a word that may be up to 2^64 and takes one away, in each way
+  the ranges read it (`alg::loose_terms`). No number of bytes past them changes
+  that, nor does a condition that bounds neither of the two words
+  (`mem::unordered`, which `pos_le` asks first, for every pass that compares
+  places). Of a write and a range, places of one base and constant ones are told
+  by their numbers, the unordered ones at once (`WriteAt::left`); the rest is
+  asked, and remembered.
 - **When** (`drop_unread_writes`): once the rounds are done, which keep the
   quick walk; then the rounds again, theirs the exact one from there on
   (`ExactWrites`: what they find leaves chains of writes unread, one a round
@@ -1758,9 +1762,12 @@ live. It says now what a range is before each line, or a bound of it:
   a sum of two, a pointer and a length read from memory, may wrap where
   nothing bounds them, and says less than the variable set to it.
 - **The entry's writes** the text shows before a function are those the
-  body may read (`entry_writes_read`, the same walk, asked for the bytes they
+  body may read (`entry_writes_read`), not those it reads before writing them as
+  the lines stand. Asked first going down from each write, by the floors alone
+  and no further than where its bytes are written over (`bytes_through`): 98
+  functions of 100 read none. Else by the same walk, asked for the bytes they
   wrote alone: what is read apart from each of them is left out where it is
-  read), not those it reads before writing them as the lines stand.
+  read.
 - **What the lines left read** is named again where they are fewer
   (`name_values`): with nothing written between, the rounds put a word where
   the variable set to it was read. A name that holds a word stands for it in the

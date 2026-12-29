@@ -230,12 +230,16 @@ public:
     // (r12) (tested: the floors with the conditions of the path, asked for
     // where the line writes memory an entry's value may read by the floors
     // alone; named: the floors of the lines as they are named, for the line
-    // so - Forward::Path)
+    // so - Forward::Path -, asked for where those above don't say)
     void kill(const EffectSummary& s, const alg::Facts* floors = nullptr, const EffectSummary* seen = nullptr,
               const std::function<Value(Value)>* see = nullptr, const std::function<const alg::Facts*()>* tested = nullptr,
-              const alg::Facts* named = nullptr) {
+              const std::function<const alg::Facts*()>* named = nullptr) {
         if (!s.writes || e_.empty()) return;
-        const auto alters = [&](const EffectSummary& v) { return changes(s, v, floors) && (!named || changes(s, v, named)); };
+        const auto alters = [&](const EffectSummary& v) {
+            if (!changes(s, v, floors)) return false;
+            const alg::Facts* n = named ? (*named)() : nullptr;
+            return !n || changes(s, v, n);
+        };
         const auto wrong = [&](const Entry& x) {
             if (s.writes & S_VARS) {
                 if (s.writes_any & S_VARS) return true;
@@ -2568,8 +2572,13 @@ private:
         const bool one = !naming || (rs == r && path_.named.identity() == fl.identity());
         // (what it writes, decided with the floors before it - its own
         // writes evaluated there; floors_through for a compound line)
-        const alg::Facts through = floors_through(fl, rs), named = one ? alg::Facts{} : floors_through(path_.named, r);
-        std::optional<alg::Facts> both;
+        const alg::Facts through = floors_through(fl, rs);
+        std::optional<alg::Facts> both, as_named;
+        const std::function<const alg::Facts*()> named = [&]() -> const alg::Facts* {
+            if (one) return nullptr;
+            if (!as_named) as_named = floors_through(path_.named, r);
+            return &*as_named;
+        };
         const std::function<const alg::Facts*()> tested = [&]() -> const alg::Facts* {
             if (path_.tests.empty()) return nullptr;
             if (!both) both = with_tests(through, path_.tests);
@@ -2577,9 +2586,9 @@ private:
         };
         if (rs != r) {
             const std::function<Value(Value)> see = [this](Value v) { return see_through(v); };
-            env.kill(summary(r), &through, &summary(rs), &see, &tested, one ? nullptr : &named);
+            env.kill(summary(r), &through, &summary(rs), &see, &tested, &named);
         } else {
-            env.kill(summary(r), &through, nullptr, nullptr, &tested, one ? nullptr : &named);
+            env.kill(summary(r), &through, nullptr, nullptr, &tested, &named);
         }
         alg::Facts after = floor_transfer(fl, rs);
         const Value at = rs.is(Op::SETMEM, 2) && rs[0].is(Op::RANGE, 2) ? rs[0][0] : Value();
@@ -2605,8 +2614,12 @@ private:
         const EffectSummary& seen;
         Value line, loop;
         alg::Facts before, in;
-        std::optional<alg::Facts> as_named = std::nullopt;
-        mutable std::optional<alg::Facts> tested = std::nullopt;
+        std::optional<alg::Facts> names = std::nullopt;  // (before it, of the lines as named: where they are others)
+        mutable std::optional<alg::Facts> as_named = std::nullopt, tested = std::nullopt;
+        const alg::Facts* named_in() const {
+            if (names && !as_named) as_named = floor_loop_inside(*names, line);
+            return as_named ? &*as_named : nullptr;
+        }
     };
     LoopWrites loop_writes(Value l, const alg::Facts& fl, std::span<const Value> before) {
         names_set(before);
@@ -2614,7 +2627,7 @@ private:
         const EffectSummary& s = loops::summary(l).cont_effects;
         path_.tests = kept_conditions(path_.tests, ls);
         LoopWrites w{s, ls == l ? s : loops::summary(ls).cont_effects, l, ls, fl, floor_loop_inside(fl, ls)};
-        if (naming && !(ls == l && path_.named.identity() == fl.identity())) w.as_named = floor_loop_inside(path_.named, l);
+        if (naming && !(ls == l && path_.named.identity() == fl.identity())) w.names = path_.named;
         return w;
     }
     // the loop's test, where it holds at every line of an iteration: none of
@@ -2643,7 +2656,7 @@ private:
         const auto may = [&](const alg::Facts& f) {
             return changes(w.named, summary(v), &f) && (&w.seen == &w.named || changes(w.seen, summary(vs), &f));
         };
-        if (!may(w.in) || (w.as_named && !changes(w.named, summary(v), &*w.as_named))) return false;
+        if (!may(w.in) || (w.names && !changes(w.named, summary(v), w.named_in()))) return false;
         const alg::Facts* f = v.has_flags(F_MEM) ? loop_tested(w) : nullptr;
         return !f || may(*f);
     }
@@ -2654,19 +2667,19 @@ private:
         fl = floor_loop(was, w.loop);
         if (!path_.tests.empty() && (w.seen.writes & S_MEM) && lost_floor(was, fl))
             fl = floors_from(alg::Facts{}, floor_loop(with_tests(was, path_.tests), w.loop));
-        if (w.as_named) {
+        if (w.names) {
             path_.named = floor_loop(path_.named, w.line);
             fl = with_missing(fl, path_.named);
         } else if (naming) {
             path_.named = fl;
         }
-        const alg::Facts* named = w.as_named ? &*w.as_named : nullptr;
+        const std::function<const alg::Facts*()> named = [&] { return w.named_in(); };
         if (&w.seen == &w.named) {
-            env.kill(w.named, &w.in, nullptr, nullptr, &tested, named);
+            env.kill(w.named, &w.in, nullptr, nullptr, &tested, &named);
             return;
         }
         const std::function<Value(Value)> see = [this](Value v) { return see_through(v); };
-        env.kill(w.named, &w.in, &w.seen, &see, &tested, named);
+        env.kill(w.named, &w.in, &w.seen, &see, &tested, &named);
     }
     // e with the long lines' names it reads as their values (the trace's
     // checks were read before the names were made) - to know it by, never to
