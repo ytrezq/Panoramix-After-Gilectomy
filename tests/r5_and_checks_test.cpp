@@ -335,7 +335,7 @@ TEST_CASE("r5 01: a checked a - b used where the printed `and` or `or` may skip 
         CHECK(mentions(r.after[0].trace[0][0][0], Op::SAFEMATH));
         same_runs(r);
     }
-    SUBCASE("an operand before it holds another call: not turned past it, the check stays")
+    SUBCASE("an operand before it holds another call: not turned past it, the call where the check stood")
     {
         // (the add's call, made first, in the first operand: the
         // subtraction's operand put first would leave it to the `and`)
@@ -347,20 +347,29 @@ TEST_CASE("r5 01: a checked a - b used where the printed `and` or `or` may skip 
             tr({ck_add, ck_sub, mk(Op::IF, cond, tr({ret(Value::small(1))}), tr({ret(Value::small(2))}))});
         const Rewritten r = rewrite(body);
         REQUIRE(r.table);
-        CHECK(r.table->fns.size() == 1);
+        CHECK(r.table->fns.size() == 2);
+        // (r12: a line of its own, run in every run the check was, `_2 =
+        // SafeMath.sub(a, b)`; the `and` reads its name)
         REQUIRE(r.after[0].trace.size() == 2);
-        CHECK(r.after[0].trace[0] == ck_sub);
+        REQUIRE(r.after[0].trace[0].is(Op::SETVAR, 2));
+        CHECK(r.after[0].trace[0][1].is(Op::SAFEMATH));
+        CHECK_FALSE(mentions(r.after[0].trace[0][1], Op::ADD));
         CHECK_FALSE(lazy_call(r.after[0].trace));
         same_runs(r);
     }
-    SUBCASE("x and y of a lazy `and` (LAND): never turned, the check stays")
+    SUBCASE("x and y of a lazy `and` (LAND): never turned, the call where the check stood")
     {
         const Value ck_sub = check(alg::cmp(Op::LT, a, b), panic_line(0x11));
         const Value cond = mk(Op::LAND, x, alg::cmp(Op::GT, diff, c));
         const Value body = tr({ck_sub, mk(Op::IF, cond, tr({ret(Value::small(1))}), tr({ret(Value::small(2))}))});
         const Rewritten r = rewrite(body);
-        CHECK_FALSE(r.table);
-        CHECK(r.after[0].trace == body);
+        REQUIRE(r.table);
+        CHECK(r.table->fns.size() == 1);
+        REQUIRE(r.after[0].trace.size() == 2);
+        REQUIRE(r.after[0].trace[0].is(Op::SETVAR, 2));
+        CHECK(r.after[0].trace[0][1].is(Op::SAFEMATH));
+        CHECK(r.after[0].trace[1][0].is(Op::LAND, 2));
+        CHECK_FALSE(lazy_call(r.after[0].trace));
         same_runs(r);
     }
 }
