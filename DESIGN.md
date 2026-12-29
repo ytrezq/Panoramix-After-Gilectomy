@@ -442,8 +442,11 @@ value of its leaves, so `x + 1 > x` stays undecided until something like
 guarantees (calldatasize, gas, msize below 2^64) and is all the VM's
 pruning uses; `Top::Memory` adds that a memory address's words are below
 2^64 but what the contract is given unchecked. Decisions are `Tri`.
-`Facts` - a path's conditions, known memory, bit lengths - are a
-persistent list in the arena: a child path adds one in O(1). A variable's
+`Facts` - a path's conditions, known memory, bit lengths - are
+persistent lists in the arena: a child path adds one in O(1). The floors of
+the simplifier's walks are a list of their own: a walk takes the conditions a
+line leaves and the floors after it from two sets of facts at every line, for
+nothing so, and what depends on the floors alone is remembered by them. A variable's
 value enters a decision only when stable (one value, no state read).
 
 **The memory model** (lot 4, `src/mem/memory.hpp`). Every byte element
