@@ -46,6 +46,17 @@ void Accesses::add(const Access& a, Written w, bool cut, bool read, Range togeth
         cur = Written::Const;
 }
 
+Value short_bytes(Value word) {
+    if (!word.is_int()) return Value();
+    const Word256 w = Word256::from_value(word);
+    const u64 twice = w.limb[0] & 0xff;
+    if (twice == 0 || twice % 2 || twice > 62) return Value();
+    const Word256 past = Word256::of(256 - 4 * twice), bytes = pan::shr(past, w);
+    // (nothing between them and the last byte)
+    if (pan::bor(pan::shl(past, bytes), Word256::of(twice)) != w) return Value();
+    return mk(Op::SIZED, small(i64(twice / 2)), bytes.to_value());
+}
+
 // the access of WORDS(kind, bits, STORAGE_RANGE(slot, n)), as many bits of the
 // word at slot as each of the words gives
 std::optional<Access> words_access(Value v) {

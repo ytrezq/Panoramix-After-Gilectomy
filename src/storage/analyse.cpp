@@ -1437,6 +1437,7 @@ private:
     Value typed_form(const Access& a, bool write);
     Value joined_form(const Access& a);
     Value slot_place(Value slot);
+    Value text_form(Value slot, Value word);
     Value slots_named(Value trace, usize fn);
     Base offset_base(Value e, usize access);
     bool input_pointer_in(Value e, usize access);
@@ -2527,10 +2528,12 @@ class FormRewrite final : public TraceMap {
 public:
     // form: the form of an access; range: the place a range of slots starts
     // at, word: that of the whole word at an access' slot, NIL: its slot;
-    // place: the one a slot is (slot_place)
+    // place: the one a slot is (slot_place); text: what a word stored at a
+    // slot writes there, SET(SALL(place), bytes) (text_form)
     explicit FormRewrite(std::function<Value(Value, Value, Value, bool)> form, std::function<Value(Value)> range = {},
-                         std::function<Value(const Access&)> word = {}, std::function<Value(Value)> place = {})
-        : form_(std::move(form)), range_(std::move(range)), word_(std::move(word)), place_(std::move(place)) {}
+                         std::function<Value(const Access&)> word = {}, std::function<Value(Value)> place = {},
+                         std::function<Value(Value, Value)> text = {})
+        : form_(std::move(form)), range_(std::move(range)), word_(std::move(word)), place_(std::move(place)), text_(std::move(text)) {}
     // marks: the traces to come have slots marked among their values, LOC(slot)
     void marks(bool m) noexcept { marks_ = m; }
     Value exp(Value e) override {
@@ -2574,6 +2577,11 @@ public:
         }
         if (!l.is(Op::STORE, 4)) return operands(l);
         const Value size = l[0], off = l[1], idx = l[2], val = l[3];
+        if (const Value text = text_ && is_small(size, 256) && is_small(off, 0) ? text_(idx, val) : Value(); !text.nil()) {
+            const Value r = mk(Op::SET, children(text[0]), text[1]);
+            cx().pcs.inherit(r, l);
+            return r;
+        }
         Value target = form_(size, off, idx, true);
         Value r;
         if (!target.nil() && target.is(Op::ST, 3) && target[0].is_small() &&
@@ -2607,6 +2615,7 @@ private:
     std::function<Value(Value)> range_;
     std::function<Value(const Access&)> word_;
     std::function<Value(Value)> place_;
+    std::function<Value(Value, Value)> text_;
     bool marks_ = false;
     Memo<Value, Value> memo_;
 };
@@ -2636,7 +2645,7 @@ Value Analysis::rewrite(Value trace, bool marks) {
         rewriter_ = std::make_unique<FormRewrite>(
             [this](Value size, Value off, Value idx, bool write) { return form(size, off, idx, write); },
             [this](Value slot) { return range_place(slot); }, [this](const Access& a) { return word_place(a); },
-            [this](Value slot) { return slot_place(slot); });
+            [this](Value slot) { return slot_place(slot); }, [this](Value slot, Value word) { return text_form(slot, word); });
     rewriter_->marks(marks);
     return rewriter_->trace(trace);
 }
@@ -2659,6 +2668,21 @@ Value Analysis::slot_place(Value slot) {
         if (loc.is(Op::SL, 1) || (loc.is(Op::SF, 2) && is_small(loc[1], 0))) loc = loc[0];
     }
     return checker_->check_slot(*layout_, loc, slot) ? loc : Value();
+}
+
+// SET(SALL(loc), bytes) for a number stored at the slot of a bytes or a
+// string, loc, that is one of 1 to 31 bytes as it is kept (short_bytes):
+// `name[all] = 'ostiumLP'`. loc is proven to be at the slot, the word is the
+// number bit for bit. NIL: another place, another number.
+Value Analysis::text_form(Value slot, Value word) {
+    const Value bytes = short_bytes(word);
+    std::optional<Path> p = bytes.nil() ? std::nullopt : place_of(slot);
+    if (!p) return Value();
+    p->steps.push_back(Step{Step::Kind::Blen, Value(), false});
+    const Value length = path_form(*p, 256, small(0));
+    if (!length.is(Op::ST, 3) || !length[1].is(Op::SBL, 1)) return Value();
+    const Value loc = length[1][0];
+    return checker_->check_slot(*layout_, loc, slot) ? mk(Op::SET, mk(Op::SALL, loc), bytes) : Value();
 }
 
 // A function's rewritten trace whose raw accesses take their slots from

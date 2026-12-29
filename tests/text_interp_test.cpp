@@ -123,6 +123,32 @@ TEST_CASE("text interp: the storage - mappings, packed values, arrays, fields")
     CHECK(get.end.data == words({0x1234567, 0x1234567, 0, 0x67, 0x1234567, 1}));
 }
 
+TEST_CASE("text interp: name[all] = 'abc' - a string of the storage put whole, of 1 to 31 bytes (r12)")
+{
+    const std::string head =
+        "def storage:\n"
+        "  name is bytes at storage 6\n"
+        "  stor7 is mapping of struct of 2 slots at storage 7\n"
+        "    stor7[key].field_256 is bytes\n"
+        "  stor8 is uint256 at storage 8\n"
+        "\n"
+        "def set(uint256 v): # not payable\n";
+    Text t(head + "  name[all] = 'ostiumLP'\n"
+                  "  stor7[v].field_256[all] = Bytes(2, 0x0102)\n");
+    const auto set = t.call(calldata("set(uint256)", {Word{5}}));
+    CHECK(set.end.status == Status::stop);
+    CHECK(set.storage_diff.at(6) == word("0x6f737469756d4c50000000000000000000000000000000000000000000000010"));
+    const Word at = keccak256(words({5, 7}));
+    CHECK(set.storage_diff.at(at + 1) == word("0x0102000000000000000000000000000000000000000000000000000000000004"));
+    CHECK(set.storage_diff.size() == 2);
+    // (a longer one has its bytes elsewhere; a number's variable has none)
+    for (const char* line : {"  name[all] = 'abcdefghijklmnopqrstuvwxyz012345'\n", "  stor8[all] = 'abc'\n", "  v[all] = 'abc'\n"})
+    {
+        Text bad(head + line);
+        CHECK(bad.call(calldata("set(uint256)", {Word{5}})).end.status == Status::unsupported);
+    }
+}
+
 TEST_CASE("text interp: round 5 (06) - a mapping hashed slot first under a header of no order: `mapping (slot first) of`")
 {
     // each mapping's own order (the decompiler reads it per access): key

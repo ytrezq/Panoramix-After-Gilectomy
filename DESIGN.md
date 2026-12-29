@@ -1542,11 +1542,14 @@ word the code reads only whole, and puts at once each time, one value there
 and numbers in its other bits - a hash's 240 bits under a version -, is one
 variable (`one_word`), what the split took apart or-ed again (`regroup.cpp`:
 the parts cover the word, none reads the slot, so that one write of their or
-leaves what they left). A number put in a bytes' slot stays the parts its split
-made - `uint8(name) = 16`, `name.field_192 = 'ostiumLP'`, a short string and
-twice its length -, or is one word where a line writes the slot whole: cut at the
-bit that says which form it is, it is neither. A word, or a field of it, stored back as it is beside
-another store of the slot has no line. A word a variable holds for one of its fields - each use
+leaves what they left). A number put in the slot of a bytes or a string that is
+1 to 31 bytes as they are kept there - them, zeroes, twice as many in the last
+byte (`short_bytes`) - is those bytes, `name[all] = 'ostiumLP'`:
+`SET(SALL(name), bytes)`, the same word stored, the place proven as any other
+(`text_form`). Another number stays the parts its split made, or is one word
+where a line writes the slot whole: cut at the bit that says which form it is, it
+says nothing. A word, or a field of it, stored back as it is beside another store
+of the slot has no line. A word a variable holds for one of its fields - each use
 takes the same one, or tests it where it is, zero or not - is that field
 (`NarrowVars`); one held for several, each use within one variable of the
 slot, is a variable for each (`parts.cpp`): `_25 = stor[3]` with
@@ -1641,8 +1644,8 @@ written whole).
 
 The accesses become the printer's forms - `SV(Name(STORVAR, i))`,
 `SI(base, key)`, `SL`, `SBL`, `SF(base, n)`, `SR(slot)` locations;
-`ST(size, loc, width)` reads, `SET` writes, `SALL(loc)` bytes - each
-checked: by `storage::locate`, which the trace machine runs too, the form
+`ST(size, loc, width)` reads, `SET` writes (of an `ST`, of an `SALL`),
+`SALL(loc)` bytes - each checked: by `storage::locate`, which the trace machine runs too, the form
 must denote the access's slot and bits for every value of what they are
 made of - proven (`storage/check.cpp`: both places as expressions, a hash
 of constant bytes computed, a hash's DATA operands flat, then the same

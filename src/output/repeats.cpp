@@ -765,7 +765,7 @@ private:
         return at && (b.is(Op::MEM) || b.is(Op::RETURNDATA_BYTES) || b.is(Op::CALLDATA_BYTES) || b.is(Op::CODE_BYTES)) ? at : 0;
     }
     // operand k of v is the place a line writes (its keys read, not itself)
-    static bool place_operand(Value v, u32 k) noexcept { return k == 0 && v.is(Op::SET, 2) && v[0].is(Op::ST, 3); }
+    static bool place_operand(Value v, u32 k) noexcept { return k == 0 && v.is(Op::SET, 2) && (v[0].is(Op::ST, 3) || v[0].is(Op::SALL, 1)); }
     // e stands where a word is read (not the bytes of a hash, a write)
     static bool bytes_at(Value v, u32 k) noexcept
     {

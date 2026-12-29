@@ -32,6 +32,11 @@ struct Access {
 // STORAGE_RANGE): that of the first slot's; nullopt: v is something else
 std::optional<Access> words_access(Value v);
 
+// the bytes a word is, at the slot of a `bytes` or a `string`, as solidity
+// keeps those of 1 to 31: them first, zeroes, twice as many in its last byte -
+// 'ostiumLP', zeroes, 16 -: SIZED(n, them). NIL: another word
+Value short_bytes(Value word);
+
 // python find_accesses' False / "const" / True
 enum class Written : u8 { No, Const, Yes };
 
