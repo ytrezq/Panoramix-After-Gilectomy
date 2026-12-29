@@ -1368,6 +1368,30 @@ TEST_CASE("r12 dead writes: a word of what a call returned, at an offset checked
     CHECK_MESSAGE(writes_at(w, "(range (add 36 tmp1) 32)"), dump_trace(w));
 }
 
+// The same, the offset read where the call's bytes were copied: it is the
+// returned one where the size returned is checked to hold it - after the copy, by a
+// line that what is read at the offset is read past.
+TEST_CASE("r12 dead writes: an offset read from the bytes a call returned, their number checked after") {
+    Fixture fx;
+    auto text = [](const std::string& size) {
+        return "{(setmem (range 64 32) (sized 32 128)) (setvar tmp1 (mem (range 64 32)))"
+               " (setmem (range tmp1 32) (sized 32 0x48c8949100000000000000000000000000000000000000000000000000000000))"
+               " (setmem (range (add 4 tmp1) 32) (sized 32 (calldataload 4))) (setmem (range (add 36 tmp1) 32) (sized 32 77))"
+               " (call 1 gas 0xdead 0 None (data (sized 4 0x48c89491) (sized 32 (calldataload 4)) (sized 32 77)))"
+               " (setmem (range tmp1 (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1)))" + size +
+               " (setvar tmp2 (mem (range tmp1 32))) (require (le tmp2 0xffffffffffffffff) None)"
+               " (require (slt (add 31 tmp1 tmp2) (add tmp1 (returndatasize 1))) None) (return (mem (range (add tmp1 tmp2) 32)))}";
+    };
+    for (const char* size : {" (require (sge (returndatasize 1) 32) None)", " (if (slt (returndatasize 1) 32) {(revert None)} {})"}) {
+        const Value u = walked(text(size));
+        CHECK_MESSAGE(writes(u) == 2, size << "\n" << dump_trace(u));
+        CHECK_MESSAGE(writes_at(u, "(range tmp1 (returndatasize 1))"), dump_trace(u));
+    }
+    // (not checked: the offset may be some of the data's first bytes)
+    const Value w = walked(text(""));
+    CHECK_MESSAGE(writes_at(w, "(range tmp1 32)"), dump_trace(w));
+}
+
 // The same for a write and the ranges live where it is (live.cpp WriteAt): what
 // it leaves of one is what the comparisons of the two say - without facts, with
 // the floors, with the conditions too -, whatever was asked before.
