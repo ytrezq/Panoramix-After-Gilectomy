@@ -14,6 +14,7 @@ c00671 unknown5741fc27 lacks >>′ 255\) \^
 # c00825's unrolled byte copy, `uint8(mem[164 len 1]) << 24 | ... | uint8(mem[167 len 1])`, is the
 # 4 bytes it is (r12: the argument's, in the copy of it).
 c00825 unknown11cffb67 lacks len 1\]\) << 24 \|
+# (r12: read in the calldata they were copied from)
 c00825 unknown11cffb67 has ^if (uint32\()?cd\[_param4 \+ 40\] >> 224\)? [!=]= 1:
 c00825 unknown7c92f219 lacks len 1\]\) << 24 \|
 c00825 relay lacks len 1\]\) << 24 \|
@@ -26,9 +27,10 @@ c00825 relay lacks len 1\]\) << 24 \|
 # other through its name, now compared as the same place - where the call printed the 20 bytes of
 # it, `address(mem[p + 620 len 20])`. r12: the lists have names for their long parts, and one line;
 # 67: c00695's three calls are one, the arms before it joined: 742 lines for 1,037.)
-c00772 unknown3ee7b9a1 least:2 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
+# (package 7: c00772's two are one, its arms joined)
+c00772 unknown3ee7b9a1 has ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
 c00695 unknowne1bb0542 least:1 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
-c00899 unknown26a3bebd least:2 ^args address\(mem\[_\d+ \+ 608\]\), address\(mem\[_\d+ \+ 640\]\), .{0,160}[^,]$
+# (r12: c00899's unknown26a3bebd never reaches its call: 63_joins_loops.txt)
 # (r6 37: c00772's `args 32, 96, 32 * _26 + 128, ...` fits in one line of 179 characters, its long
 # parts named - `mem[_17 + 896]` where the whole sum of positions was: whole, no long line; r12: its two
 # arrays are read, the list goes on in a second line)

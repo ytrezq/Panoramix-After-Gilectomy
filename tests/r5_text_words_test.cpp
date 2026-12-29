@@ -93,14 +93,15 @@ TEST_CASE("r5 text words: text after its length word is text, and the zeroes tha
     // an Array holding more than its text: the text, its padding, the rest
     CHECK(L(std::string("{(return (data (sized 32 caller) (arr 12 (sized 32 ") + kBound + ") 224 0)))}") ==
           "  return caller, Array(len=12, data='Bound result', Bytes(20, 0), 224, 0)\n");
-    // a length that isn't the text's: the words as they were
-    CHECK(L(std::string("{(return (data 8 (sized 32 ") + kKey + ")))}").find("'actionKey'") == std::string::npos);
-    CHECK(L(std::string("{(return (data 10 (sized 32 ") + kKey + ")))}").find("'actionKey'") == std::string::npos);
+    // a length that isn't the text's: two words, the second the number the text
+    // and its zeroes are (r12) - no bytes of that length
+    CHECK(L(std::string("{(return (data 8 (sized 32 ") + kKey + ")))}") == "  return 8, 'actionKey' << 184\n");
+    CHECK(L(std::string("{(return (data 10 (sized 32 ") + kKey + ")))}") == "  return 10, 'actionKey' << 184\n");
     // bytes past the length that aren't zeroes
     CHECK(L("{(return (data 9 (sized 32 0x616374696f6e4b65790000000000000000000000000000000000000000000001)))}")
               .find("'actionKey'") == std::string::npos);
     // a text that isn't (control characters), a length of 0 or of a word's worth of nothing
     CHECK(L("{(return (data 3 (sized 32 0x0102030000000000000000000000000000000000000000000000000000000000)))}")
               .find("'") == std::string::npos);
-    CHECK(L(std::string("{(return (data 0 (sized 32 ") + kKey + ")))}").find("'actionKey'") == std::string::npos);
+    CHECK(L(std::string("{(return (data 0 (sized 32 ") + kKey + ")))}") == "  return 0, 'actionKey' << 184\n");
 }

@@ -100,28 +100,28 @@ TEST_CASE("r8 join names: the variable the trace sets to those words at the end 
                  .c_str());
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
     // a word at a constant place (the scratch words, a local kept at a fixed
-    // address): no name - it stays the word, read where it is
+    // address): its name too, set in each arm (r12_constant_words_test.cpp)
     u = mems("{(if (calldataload 4) {(setmem (range 128 32) (sized 32 5))}"
              " {(setmem (range 128 32) (sized 32 (calldataload 36)))})"
              " (return (mem (range 128 32)))}");
-    CHECK_MESSAGE(has_op(last(u), Op::MEM), dump_trace(u));
-    CHECK(count_op(u, Op::SETVAR) == 0);
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
+    CHECK(count_op(u, Op::SETVAR) == 2);
 }
 
-TEST_CASE("r8 join names: a pointer the code keeps in a word stays the word") {
+TEST_CASE("r8 join names: a pointer the code keeps in a word is one variable past the join") {
     Fixture fx;
-    // the free pointer 512 or 608: no name for it - what is written at it
-    // past the join is found there, and the word kept at 128, below its
-    // floor, stays
+    // the free pointer 512 or 608: a name for it (r12), set once in each arm
+    // - what is written at it past the join is found there, and the word kept
+    // at 128, below its floor, stays
     Value u = mems("{(setmem (range 128 32) (sized 32 (calldataload 36))) (setmem (range 64 32) (sized 32 512))"
                    " (if (calldataload 4) {(setmem (range 64 32) (sized 32 608))} {})"
                    " (setmem (range (mem (range 64 32)) 32) (sized 32 7))"
                    " (setmem (range (add 32 (mem (range 64 32))) 32) (sized 32 (calldataload 68)))"
                    " (return (data (mem (range 128 32)) (mem (range (mem (range 64 32)) 64))))}");
     CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
-    CHECK_MESSAGE(count_op(u, Op::SETVAR) == 0, dump_trace(u));
-    // a variable read from it is a pointer too: the word it is read from
-    // gets no name either
+    CHECK_MESSAGE(count_op(u, Op::SETVAR) == 2, dump_trace(u));
+    // a variable read from it is that one: what is written through one read
+    // of the word is read through another
     u = mems("{(setmem (range 64 32) (sized 32 512))"
              " (if (calldataload 4) {(setmem (range 64 32) (sized 32 608))} {})"
              " (setvar tmp1 (mem (range 64 32))) (setmem (range (add 32 tmp1) 32) (sized 32 7))"
@@ -130,9 +130,9 @@ TEST_CASE("r8 join names: a pointer the code keeps in a word stays the word") {
     {
         const Value ifl = find_line(u, Op::IF);
         REQUIRE(!ifl.nil());
-        CHECK_MESSAGE(count_op(ifl, Op::SETVAR) == 0, dump_trace(u));
+        CHECK_MESSAGE(count_op(ifl, Op::SETVAR) == 2, dump_trace(u));
     }
-    CHECK(count_op(u, Op::SETVAR) <= 2);
+    CHECK_MESSAGE(!has_op(last(u), Op::MEM), dump_trace(u));
     // a variable set to the read of a word a name holds is that name: what
     // is written through one read of it is read through another
     u = mems("{(setvar tmp9 (add 512 (and 4064 (calldataload 100)))) (setmem (range 128 32) (sized 32 tmp9))"

@@ -20,5 +20,8 @@ accoun060_EntryPoint simulateValidation most:2 mem\[460 len 20\]
 # A merge variable that is the end of ranges from one base (conds.cpp RebaseEnds): c00737's call data
 # ended at _21, set on two paths to `_23 + ...` and read only as `args mem[_23 len _21 - _23]` - the
 # variable the length now, `_21 = ceil32(...) + ... + 388`.
-c00737 unknown2d78c152 has ^args mem\[_\d+ len _\d+\]$
+# (r12: that call's data is decoded, word after word, `args 128, this.address, ...`; what is left of the
+# variable is how many of its bytes the last string takes)
+c00737 unknown2d78c152 has ^args 128, this\.address, ceil32\(.*,$
+c00737 unknown2d78c152 lacks ^args mem\[_\d+ len _\d+ - _\d+\]$
 c00737 unknown2d78c152 most:1 - mem\[64\]|len [^\]]*?_\d+ - _\d+

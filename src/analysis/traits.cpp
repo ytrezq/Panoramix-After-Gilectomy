@@ -86,8 +86,9 @@ public:
             return *m;
         SmallVec<Value, 8> args;
         bool changed = false;
+        const bool choice = selects(v);
         for (const Value a : v.children()) {
-            const Value na = (*this)(a);
+            const Value na = choice && one_bit(a) && map_.find(a) ? a : (*this)(a);
             changed |= na != a;
             args.push_back(na);
         }
@@ -97,6 +98,27 @@ public:
     }
 
 private:
+    // (r12) an xor, or a product with an xor among its factors: what a select
+    // without a branch is made of, `((x < y) ^ bool(b)) * (x ^ y) ^ y` - its
+    // condition stays the truth value it is, a param the function checked too:
+    // the printer reads `x if (x < y) != bool(b) else y` by it (Uniswap v4's
+    // price limit), and of a bare param it can't tell that it is 0 or 1
+    static bool selects(Value v)
+    {
+        if (v.is(Op::XOR))
+            return true;
+        if (!v.is(Op::MUL))
+            return false;
+        for (const Value a : v.args())
+            if (a.is(Op::XOR))
+                return true;
+        return false;
+    }
+    static bool one_bit(Value v)
+    {
+        return v.is(Op::BOOL, 1) ||
+               (v.is(Op::MASK_SHL, 4) && v[0] == Value::small(1) && v[1] == Value::small(0) && v[2] == Value::small(0));
+    }
     Memo<Value, Value> map_, memo_;
 };
 

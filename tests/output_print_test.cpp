@@ -290,11 +290,12 @@ TEST_CASE("output: expressions")
     CHECK(E("(mask_shl 251 5 0 (add 31 tmp1))") == "ceil32(_1)");
     CHECK(E("(mask_shl 251 5 0 tmp1)") == "floor32(_1)");
     // (r12) twice, four times a rounding: one mask moved up; not one of fewer
-    // bits, whose lost ones are in the word
+    // bits, whose lost ones are in the word, nor one past the word
     CHECK(E("(mask_shl 250 5 1 (add 31 tmp1))") == "2 * ceil32(_1)");
     CHECK(E("(add 128 tmp2 (mask_shl 249 5 2 (add 31 tmp1)))") == "_2 + 4 * ceil32(_1) + 128");
     CHECK(E("(mask_shl 250 5 1 tmp1)") == "2 * floor32(_1)");
     CHECK(E("(mask_shl 249 5 1 (add 31 tmp1))").find("ceil32") == std::string::npos);
+    CHECK(E("(mask_shl 251 5 1 (add 31 tmp1))") != "2 * ceil32(_1)");
     CHECK(E("(mask_shl 32 224 0 (calldataload 0))") == "call.func_hash");
     CHECK(E("(mask_shl 8 160 -160 tmp1)") == "uint8(_1 >> 160)");
     CHECK(E("(mask_shl 4 0 0 tmp1)") == "_1 % 16");
@@ -334,6 +335,10 @@ TEST_CASE("output: expressions")
     CHECK(E("(extcodesize caller)") == "ext_code.size(caller)");
     CHECK(E("(mem (range 64 32))") == "mem[64]");
     CHECK(E("(mem (range 64 4))") == "mem[64 len 4]");
+    // (r12) four bytes compared with a number: the bytes it is, a selector's
+    CHECK(E("(eq (mem (range 64 4)) 3299233047)") == "mem[64 len 4] == 0xc4a64d17");
+    CHECK(E("(iszero (eq 168567495 (returndata_bytes 1 0 4)))") == "ext_call.return_data[0 len 4] != 0x0a0c22c7");
+    CHECK(E("(eq (mem (range 64 1)) 27)") == "mem[64 len 1] == 27");
     CHECK(E("(calldata_bytes 4 32)") == "call.data[4]");
     CHECK(E("(calldata_bytes 4 tmp1)") == "call.data[4 len _1]");
     CHECK(E("(code_bytes 4 32)") == "code.data[4 len 32]");

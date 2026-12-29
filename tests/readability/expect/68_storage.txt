@@ -205,3 +205,23 @@ c00478 getConfig has \bstor11\.words\[
 c00478 unknown6162a323 has ^stor11\.words\[_\d+ \.\.< \(_\d+ \+ 7\) / 8\] = 0$
 c00649 * lacks \bstor\[
 c00593 removeSigningKey has ^storEB2B\[concat\(_operator_id, _\d+\)\]\[0 len 5\] = 0$
+
+# ---- slots taken side by side and never one alone: an array in its place, not `stor[159 len 8]` ----
+# Harvest's strategies (24 contracts): the list of the reward tokens from the slot after its length on, named by the
+# function that returns it (another variable, at 4, has that name too)
+c00576 storage has ^rewardTokens_45418d9b is fixed array of address at storage 0x45418d9b\w+163d$
+c00576 rewardTokens#2 has ^return Array\(len=stor4541, data=address\[\]\(rewardTokens_45418d9b\[0 len stor4541\]\)\)$
+c00576 * lacks \bstor\[
+# c00161, c01014: a curve route, address[9], and its four rows of three numbers, stored one by one - as long as the
+# calls they are passed to take them
+c00161 storage has ^stor158 is uint256\[9\] at storage 158$
+c00161 storage has ^stor167 is fixed array of 4 struct of 3 slots at storage 167$
+c00161 storage lacks ^stor1(59|70|73|76) is
+c00161 * has \baddress\[\]\(stor158\[1 len 8\]\)
+c00161 * has ^stor167\.words\[3 len 3\] = call\.data\[
+c00161 * lacks \bstor\[\d+ len
+c01014 * lacks \bstor\[\d+ len
+# c00776 (Beanstalk): the functions that return the array of the cases, the struct of the rain, copied whole
+c00776 storage has ^cases is fixed array of 144 struct of 1 slot at storage 51$
+c00776 storage has ^rain is uint256\[6\] at storage 256$
+c00776 rain has ^return rain\[0 len 6\]$

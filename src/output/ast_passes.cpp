@@ -123,6 +123,18 @@ bool snapshot_safe(Value t, u32 k)
     return t.is_leaf() || (fixed_by_call(t[1], k) && fixed_by_call(t[2], k));
 }
 
+// (r12) e is the size of what a call returned, rounded up to words - where the
+// buffer after its copy begins, `ceil32(return_data.size) + 128` -: the size
+Value rounded_size(Value e)
+{
+    if (!e.is(Op::MASK_SHL, 4) || !e[0].is_small() || e[0].small_val() < 59 || e[1] != Value::small(5) || e[2] != Value::small(0))
+        return Value();
+    const Value s = e[3];
+    if (!s.is(Op::ADD, 2) || s[0] != Value::small(31) || !s[1].is_leaf() || s[1].op() != Op::RETURNDATASIZE)
+        return Value();
+    return s[1];
+}
+
 // The words of a read of more than 32 bytes of a call's return data,
 // RETURNDATA_BYTES(k, off, n) with n a number: the reads of 32 bytes from
 // off, off + 32... (the last one shorter), as the memory model slices them (a
@@ -281,6 +293,10 @@ public:
         Last none;
         rewrite_ = false;
         walk(trace, none);
+        // (a size read rounded up alone has a variable of that)
+        for (const Value r : rounded_)
+            if (!noted_.contains(rounded_size(r).raw()))
+                needs_.push_back(r);
         if (needs_.empty() || steps_ > kMaxSteps)
             return trace;
         const std::vector<Value> vars = fresh_tmps(trace, needs_.size());
@@ -317,6 +333,16 @@ private:
                 return it->second;
             return e;
         }
+        if (const Value size = rounded_size(e); !size.nil())
+            if (const auto k = result_id(size); k && *k != 0 && *k != kInternalCalls && !surely(last, *k)) {
+                if (!rewrite_) {
+                    if (noted_.insert(e.raw()).second)
+                        rounded_.push_back(e);
+                    return e;
+                }
+                if (const auto it = var_of_.find(e.raw()); it != var_of_.end())
+                    return it->second;
+            }
         // (one name per value: a word of call k's return data that got a
         // variable is that variable wherever it's read after call k - set
         // right after each call k line, it holds the word there too)
@@ -447,9 +473,11 @@ private:
             if (const auto id = call_line_id(l)) {
                 last = {*id};
                 if (rewrite_)
-                    for (const Value t : needs_)
-                        if (result_id(t) == *id)
+                    for (const Value t : needs_) {
+                        const Value size = rounded_size(t);
+                        if (result_id(size.nil() ? t : size) == *id)
                             out.push_back(mk(Op::SETVAR, var_of_.at(t.raw()), t));
+                    }
             } else if (l.is(Op::INTERNAL)) {
                 last = {kInternalCalls};
             }
@@ -475,6 +503,7 @@ private:
     bool rewrite_ = false;
     u64 steps_ = 0;
     std::vector<Value> needs_;              // the reads given a variable, in the order found
+    std::vector<Value> rounded_;            // (rounded_size: those of the size if it has one)
     std::unordered_set<u64> noted_;
     std::unordered_map<u64, Value> var_of_;  // a read -> its variable
     std::unordered_map<u64, std::vector<Memo>> memo_;  // lines -> (last before, after, what they became)

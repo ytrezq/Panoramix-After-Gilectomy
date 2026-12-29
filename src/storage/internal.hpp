@@ -85,6 +85,26 @@ public:
     void number(const Access& a) {
         if (const auto i = index(a)) number_[*i] = true;
     }
+    // the slots from its own on that each access of it takes at once, the most
+    // of them - a copy, so many words read as values -, kMany: a number the
+    // code computes; 0: it is read or written alone somewhere, 1: nothing said
+    static constexpr i64 kMany = -1;
+    i64 side(usize i) const noexcept { return side_[i]; }
+    // ... the most of them an access takes, a number, whatever the others do
+    i64 span(usize i) const noexcept { return span_[i]; }
+    void beside(const Access& a, i64 slots) {
+        if (const auto i = index(a)) {
+            i64& s = side_[*i];
+            s = s == 0 || slots == 0 ? 0 : s == kMany || slots == kMany ? kMany : std::max(s, slots);
+            span_[*i] = std::max(span_[*i], slots);
+        }
+    }
+    // the slots stored at once from a constant one on, and how many (side)
+    struct Stored {
+        Value slot;
+        i64 slots;
+    };
+    std::span<const Stored> stored() const noexcept { return stored_; }
     std::optional<usize> index(const Access& a) const noexcept {
         if (const u32* k = map_.find(a.key())) return *k - 1;
         return std::nullopt;
@@ -101,6 +121,8 @@ private:
     std::vector<bool> read_;
     std::vector<Range> together_;
     std::vector<bool> alone_, packed_, computed_, number_;
+    std::vector<i64> side_, span_;
+    std::vector<Stored> stored_;
     Memo<Key3, u32> map_;  // key -> index + 1
 };
 
@@ -295,6 +317,28 @@ Lin linear(Value e);
 // bits off, of an array packed 256 / width a slot; NIL if it isn't one
 Value packed(Value e, Value off, Value width);
 
+// ---- the turns of loops (turns.cpp, round 12) ----------------------------------------
+// The variables a loop keeps below a number wherever a line reads an access:
+// `i = s; while ..: ..; if i + 1 != n: i = i + 1, continue; break`, s < n -
+// i < n at every head by induction: s is, and where i is and isn't n - 1, i + 1
+// is -, or the loop's own test, `while i < n`, in its body.
+class Turns {
+public:
+    void find(Value trace) { lines(trace); }
+    // the number v is below at every read and write of a; none: not at each
+    std::optional<u64> below(const Access& a, Value v) const;
+
+private:
+    void lines(Value trace);
+    void exps(Value v);
+    void exp(Value v, Memo<Value, u8>& seen);
+    void note(const Access& a, bool range);
+
+    std::vector<std::pair<Value, u64>> here_;  // of the loops around the line
+    Memo<Key3, u32> map_;                      // an access -> its index in seen_, + 1
+    std::vector<std::vector<std::pair<Value, u64>>> seen_;
+};
+
 // ---- types (python's tuples: an index of the analysis' type table) ------------------
 
 class Types {
@@ -328,6 +372,8 @@ struct RootAccess {
     bool packed = false;      // the first of values packed in its slot and the next (Accesses::packed)
     bool computed = false;    // a number the code computes is written there (Accesses::computed)
     bool truth = true;        // each value written there is 0 or 1 (Accesses::truth)
+    i64 side = 1;             // the slots each access of it takes at once (Accesses::side)
+    i64 span = 1;             // the most one takes (Accesses::span)
 };
 
 // python typeof() (an Error when it can't: python's exceptions there)

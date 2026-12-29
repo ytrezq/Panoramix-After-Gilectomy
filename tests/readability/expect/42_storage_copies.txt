@@ -8,7 +8,8 @@
 # `stor31[_param1][concat(mem[ceil32(return_data.size) + 128])]`. Now one write of the three slots, the
 # reads past it the slots' fields.
 c00760 unknownf87d29ac lacks ^while
-# (r12: the slots from the struct's place, `stor32[_param1].words[0 len 3]`, for `stor[sha3(_param1, 32) len 3]`)
-c00760 unknownf87d29ac has ^mem\[ceil32\(return_data\.size\) \+ 128 len 96\] = stor32\[_param1\]\.words\[0 len 3\]$
-c00760 unknownf87d29ac has stor31\[_param1\]\[stor32\[_param1\]\.field_0\]
-c00760 unknownf87d29ac most:1 concat\(mem\[
+# (r12: the copy an array of three words, `stor32[_param1][_17]` the one the path's index chooses: no line reads
+# the memory any more, and the copy is gone)
+c00760 unknownf87d29ac has stor31\[_param1\]\[stor32\[_param1\]\[_\d+\]\]
+c00760 unknownf87d29ac has stor31\[_param1\]\[stor32\[_param1\](\.field_0|\[0\])\]
+c00760 unknownf87d29ac lacks concat\(mem\[

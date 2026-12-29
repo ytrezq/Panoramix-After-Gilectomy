@@ -8,7 +8,8 @@
 # first loop's exit, `mem[64] + 100 + 32 * n1` (the loop leaves the word: its writes are above it), the two
 # reads of the pointer cancel and both arrays are decoded (round 5's loop floors had lost them: the
 # second loop's start is the first's end variable).
-c00745 unknown927c4003 has ^args Array\(len=_\d+, data=mem\[_\d+ \+ 100 len 32 \* _\d+\]\), Array\(len=_\d+, data=
+# (r12: the first length, which nothing writes since, read as the calldata's.)
+c00745 unknown927c4003 has ^args Array\(len=(_\d+|cd\[_param1 \+ 4\]), data=mem\[_\d+ \+ 100 len 32 \* (_\d+|cd\[_param1 \+ 4\])\]\), Array\(len=_\d+, data=
 c00745 unknown927c4003 lacks len -_\d+ \+
 
 # c00670's unknownb5e345d2: the event's two arrays (an ABI encoding of the same shape) decoded.

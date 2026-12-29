@@ -256,8 +256,12 @@ private:
                 (void)list(l[1], tested(head, l[0], true), sub(t, i, ctx, 1));
                 names_.clear();
                 bumped_.clear();
-                // (left where its test fails, unless its body leaves it too)
-                return all_ && !loops::summary(l).breaks ? tested(head, l[0], false) : head;
+                // (left where its test fails, unless its body leaves it too; its
+                // variables at least what that says)
+                const alg::Facts past = floor_exit(head.floors, l);
+                if (all_ && !loops::summary(l).breaks) head = tested(head, l[0], false);
+                head.floors = past;
+                return head;
             }
             case Op::LABEL:
                 names_.clear();

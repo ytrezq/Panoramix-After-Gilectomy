@@ -1171,18 +1171,20 @@ TEST_CASE("r12 dead writes: the text's guards, copies and words once the writes 
 TEST_CASE("r12 dead writes: a pointer moved past a check of the sum keeps its floor") {
     Fixture fx;
     const std::string m = "(mem (range 64 32))";
-    auto loop = [&](const std::string& least) {
+    const std::string past = "(add 96 " + m + " (and 0xff (calldataload 36)))";
+    auto loop = [&](const std::string& least, const std::string& end) {
         const std::string v = "(add 64 " + m + " (mask_shl 251 5 0 (add -33 tmp7 (mul -1 " + m + "))))";
-        return V("(while (lt loop1 (calldataload 4)) {(setvar tmp7 (add 96 " + m + " (and 0xff (calldataload 36))))"
+        return V("(while (lt loop1 (calldataload 4)) {(setvar tmp7 " + end + ")"
                  " (if (or (gt " + v + " 0xffffffffffffffff) (lt " + v + " " + least + ")) {(revert None)} {})"
                  " (setmem (range 64 32) (sized 32 " + v + ")) (continue loopid1 [(setvar loop1 (add 1 loop1))])}"
                  " loopid1 [(setvar loop1 0)])");
     };
     const alg::Facts before = alg::Facts{}.with_floor(64, Value::small(128));
-    CHECK(simplify::floor_loop(before, loop("(add 64 " + m + ")")).floor_of(64) == Value::small(128));
-    CHECK(simplify::floor_loop(before, loop(m)).floor_of(64) == Value::small(128));
-    // (not checked against the word: it may go down)
-    CHECK(simplify::floor_loop(before, loop("100")).floor_of(64).nil());
+    CHECK(simplify::floor_loop(before, loop("(add 64 " + m + ")", past)).floor_of(64) == Value::small(128));
+    CHECK(simplify::floor_loop(before, loop(m, past)).floor_of(64) == Value::small(128));
+    CHECK(simplify::floor_loop(before, loop(m, "(calldataload 36)")).floor_of(64) == Value::small(128));
+    // (not checked against the word, the end any word: it may go down)
+    CHECK(simplify::floor_loop(before, loop("100", "(calldataload 36)")).floor_of(64).nil());
 }
 
 // The place of a buffer is the floor of the variable set to it, whether the
@@ -1390,6 +1392,60 @@ TEST_CASE("r12 dead writes: an offset read from the bytes a call returned, their
     // (not checked: the offset may be some of the data's first bytes)
     const Value w = walked(text(""));
     CHECK_MESSAGE(writes_at(w, "(range tmp1 32)"), dump_trace(w));
+}
+
+// One more step: a word read there is an offset too, or a length the next buffer
+// is placed by. What the checks say of it is said by the returned bytes once the
+// first offset is known to be within them (Before::said, until none is left).
+TEST_CASE("r12 dead writes: an offset, a length read at an offset a call returned") {
+    Fixture fx;
+    auto text = [](const std::string& rest) {
+        return "{(setmem (range 64 32) (sized 32 128)) (setvar tmp1 (mem (range 64 32)))"
+               " (setmem (range tmp1 32) (sized 32 0x48c8949100000000000000000000000000000000000000000000000000000000))"
+               " (setmem (range (add 4 tmp1) 32) (sized 32 (calldataload 4))) (setmem (range (add 36 tmp1) 32) (sized 32 77))"
+               " (call 1 gas 0xdead 0 None (data (sized 4 0x48c89491) (sized 32 (calldataload 4)) (sized 32 77)))"
+               " (setmem (range tmp1 (returndatasize 1)) (returndata_bytes 1 0 (returndatasize 1)))"
+               " (require (sge (returndatasize 1) 32) None) (setvar tmp2 (mem (range tmp1 32))) (require (le tmp2 0xffffffffffffffff) None)"
+               " (require (slt (add 31 tmp1 tmp2) (add (returndatasize 1) tmp1)) None) (setvar tmp3 (mem (range (add tmp1 tmp2) 32)))"
+               " (require (le tmp3 0xffffffffffffffff) None)" +
+               rest + "}";
+    };
+    const std::string size = "(returndatasize 1)";
+    const Value u = walked(text(" (require (slt (add 31 tmp1 tmp3) (add " + size + " tmp1)) None) (return (mem (range (add tmp1 tmp3) 32)))"));
+    CHECK_MESSAGE(writes(u) == 2, dump_trace(u));
+    CHECK_MESSAGE(writes_at(u, "(range tmp1 (returndatasize 1))"), dump_trace(u));
+    // (the next buffer, past what was returned and as many bytes as the word says:
+    // what is read of it unwritten is past the call's data)
+    const std::string r = "(mask_shl 251 5 0 (add 31 " + size + "))", n = "(mask_shl 251 5 0 (add 31 tmp3))";
+    const Value w = walked(text(" (setvar tmp4 (add 32 tmp1 " + r + " " + n + ")) (setmem (range tmp4 32) (sized 32 5))"
+                                " (return (mem (range tmp4 96)))"));
+    CHECK_MESSAGE(!writes_at(w, "(range tmp1 32)"), dump_trace(w));
+    CHECK_MESSAGE(!writes_at(w, "(range (add 4 tmp1) 32)"), dump_trace(w));
+    CHECK_MESSAGE(writes_at(w, "(range tmp4 32)"), dump_trace(w));
+}
+
+// What a condition says of a word that is made of numbers alone - the first one a
+// call returned - counts for the places made of it, as what it says of a word of
+// the call data does.
+TEST_CASE("r12 dead writes: the bound of a word a call returned is one of a place made of it") {
+    using simplify::Known, simplify::LiveMemory, simplify::LiveRange;
+    Fixture fx;
+    Vars vars(V("(setvar tmp1 (add 160 (mem (range 64 32))))"));
+    for (const std::string word : {"(calldataload 4)", "(returndata_bytes 1 0 32)"}) {
+        const alg::Facts says = alg::Facts{}.with_cond(V("(le " + word + " 1000)")).with_cond(V("(ge (returndatasize 1) 2000)"));
+        const Value w = V("(range (add tmp1 (returndatasize 1)) 32)");
+        LiveRange r;
+        r.start = V("(add tmp1 " + word + ")");
+        r.len = Value::small(32);
+        CHECK_MESSAGE(mem::overlaps(w, mem::make_range(r.start, r.len)) == Tri::None, word);
+        CHECK_MESSAGE(mem::overlaps(w, mem::make_range(r.start, r.len), &says) == Tri::False, word);
+        LiveMemory any, under;
+        any.add(r);
+        CHECK_MESSAGE(any.meets(w, Known{}), word);
+        r.when = says;
+        under.add(r);
+        CHECK_MESSAGE(!under.meets(w, Known{}), word);
+    }
 }
 
 // The same for a write and the ranges live where it is (live.cpp WriteAt): what

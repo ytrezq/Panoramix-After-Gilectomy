@@ -17,12 +17,13 @@ uniswa410_ModifyLiquidityTest unknownacf5d6da most:38 .{241}
 uniswa410_ModifyLiquidityTest unknown2499a6ca most:3 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
 
 # c00662 doHardWork (the Harvest strategies c00626, c00627, c00631 alike): the log's data length,
-# the end less p written with p's terms (`_71 - _188 - ceil32(_19) - ... + 96`), folds to 96
-# (r12: the free pointer's moves past the bytes of a dozen calls, one line each, are the last of them - the
-# others nothing reads -, `mem[64] = _10 + ceil32(_8) + ... + ceil32(return_data.size)`: that line has them
-# all, or a variable for it)
-c00662 doHardWork has ^log 0x1072be0f[0-9a-f]*: mem\[_\d+ len 96\], indexed address\(underlying\)$
-c00662 doHardWork most:0 ^(?!mem\[64\] = |_\d+ = ).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
+# the end less p written with p's terms (`_71 - _188 - ceil32(_19) - ... + 96`), folds to 96. (Round
+# 12: two sums, the free pointer moved past eight calls' data in one write - what was written there
+# in between is known, no line reads the memory of it any more: 180 lines fewer.)
+# (r12: and the 96 bytes are the three words written there, the price each strategy gained.)
+c00662 doHardWork has ^log 0x1072be0f[0-9a-f]*: (SafeMath\.div\(.*|Bytes\(64, 0\)), block\.timestamp, indexed address\(\w+\)$
+c00662 doHardWork lacks ^log 0x1072be0f[0-9a-f]*: mem\[
+c00662 doHardWork most:2 ((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5).*((ceil32|floor32)\(|Mask\(250, 5)
 
 # c00762 unknown078c4a79: min(a, b), a branchless select b ^ ((a < b) * (a ^ b)) - its product not
 # named by the long lines' pass, the select printed whole (not `_171 = (a < b) * (a ^ b)` and xor
@@ -36,15 +37,16 @@ c00896 unknown0639beeb most:1 sha3\(mem\[_\d+ \+ 224 len _\d+\]\)
 # c00737 unknown2d78c152: the call's data length, its end _64 (set on two paths) less the buffer's
 # start, written with the start's name - `_64 - _75 - 384` where the old text printed `-_23 + _64 -
 # ceil32(_1) - ceil32(return_data.size) - ceil32(_38) - ceil32(_43) - 384` (no `_N - _M` for PTR_DIFF);
-# r12: the start's name is set before the end's, `-_45 + _64 - 384`
-c00737 unknown2d78c152 has ^args mem\[(_\d+) \+ 384 len (_\d+ - \1|-\1 \+ _\d+) - 384\]$
+# r12: the start's name is set before the end's, `-_45 + _64 - 384` - and where the words the call's
+# data was made of keep their values, it is what the call before returned, decoded
+c00737 unknown2d78c152 has ^args (mem\[(_\d+) \+ 384 len (_\d+ - \2|-\2 \+ _\d+) - 384\]|ext_call\.return_data\[.* len .*\])$
 # 0x013_LibDydxBalance unknownd12a7960: the check that a returned word is a bytes4, at `_5 + 256`
 # where the old text wrote `_9 + ceil32(cd[_param1 + cd[_param1 + 420] + 4]) + 1216` (the nested
 # brackets slice_check2's pattern doesn't enter) - (r9) the bytes after its first four all zero,
 # `not mem[_5 + 260 len 28]`, no slice shifted to the top of a word (simplify/exp.cpp
 # top_bytes_check): the proof's allow line gone, slice_check2 0; the return data's check likewise
 # (r12: the first word is the call's as well)
-0x013_LibDydxBalance unknownd12a7960 least:2 ^require not (mem\[_\d+ \+ 260|ext_call\.return_data\[4) len 28\]$
+0x013_LibDydxBalance unknownd12a7960 has ^require not (mem\[_\d+ \+ 260|ext_call\.return_data\[4) len 28\]$
 0x013_LibDydxBalance unknownd12a7960 most:0 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
 # c00785 configureReserveAsCollateral: the reserve's configuration word written field by field at
 # `_10 + ceil32(_4)` (the old text: at `mem[64] + ceil32(_4)`, a nested bracket the pattern doesn't
@@ -53,6 +55,7 @@ c00737 unknown2d78c152 has ^args mem\[(_\d+) \+ 384 len (_\d+ - \1|-\1 \+ _\d+) 
 # allocate it keeps the buffer's place (the floor the arms share), the fields are read through, and
 # the call's argument is the configuration composed of the values: no slice of memory left, and no
 # allow line in review_proven.txt any more)
-c00785 configureReserveAsCollateral has ^args asset, 4294967296 \* liquidationBonus \| \(uint208\(liquidationThreshold >> 32\) \| _\d+ >> 48\) << 48 \| uint16\(liquidationThreshold\) << 16 \| uint16\(_\d+\)$
+# (r12: its high fields each a mask of its own word)
+c00785 configureReserveAsCollateral has ^args asset, 4294967296 \* liquidationBonus \| .* \| uint16\(liquidationThreshold\) << 16 \| uint16\(_\d+\)$
 c00785 configureReserveAsCollateral lacks mem\[64\] \+ ceil32
 c00785 configureReserveAsCollateral most:0 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+

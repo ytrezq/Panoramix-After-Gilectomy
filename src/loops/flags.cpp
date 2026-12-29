@@ -29,7 +29,9 @@
 //
 // A word the test reads, not the test itself - the slot of `while stor[_11]: ...;
 // _11 = <the slot of s + 2>; s = s + 1` -, is read at the head the same way, its
-// value there (word_before).
+// value there (word_before). So is a bound that is the same number each time - the
+// length of an array of one element, `_89 = 1; while s < _89: ...; _89 = 1` -: the
+// number, by which the loop's trips are counted.
 #include "loops/loops.hpp"
 
 #include <algorithm>
@@ -301,7 +303,7 @@ private:
         // C, off one of them
         SmallVec<Value, 4> tried;
         auto good = [&](Value c) {
-            if (c.is_int() || c.nil() || std::find(tried.begin(), tried.end(), c) != tried.end()) return false;
+            if ((c.is_int() && !word_) || c.nil() || std::find(tried.begin(), tried.end(), c) != tried.end()) return false;
             tried.push_back(c);
             // (what an iteration sets isn't there at the first head)
             if (reads_name(c, f)) return false;

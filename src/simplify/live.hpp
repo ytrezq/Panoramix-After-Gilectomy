@@ -272,8 +272,9 @@ public:
     // c, known to hold, bounds something a place may be made of: worth
     // keeping as a condition (assume keeps no other)
     static bool says_something(Value c);
-    // when with c - at most kMaxConditions, or most, the last given kept
-    static alg::Facts with_condition(const alg::Facts& when, Value c, u32 most = 0);
+    // when with c - at most kMaxConditions, or most, the last given kept; of (what a
+    // place is made of, a bit each: assume): of those about it the last, before the others
+    static alg::Facts with_condition(const alg::Facts& when, Value c, u32 most = 0, u64 of = 0);
 
 private:
     // add, the range's state said

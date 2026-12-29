@@ -78,6 +78,7 @@
 #include <vector>
 
 #include "algebra/compare.hpp"
+#include "algebra/entail.hpp"
 #include "algebra/facts.hpp"
 #include "simplify/floor.hpp"
 #include "algebra/construct.hpp"
@@ -147,6 +148,14 @@ alg::Facts forget(const alg::Facts& facts, Value line) {
             r = forget_names(r, s.var_writes);
     }
     return r;
+}
+
+// the facts but those of the variables the line sets
+alg::Facts forget_vars(const alg::Facts& facts, Value line) {
+    const simplify::EffectSummary& s = simplify::summary(line);
+    if (facts.empty() || !(s.writes & simplify::S_VARS)) return facts;
+    if ((s.writes_any & simplify::S_VARS) || s.var_writes.nil()) return facts.forget_flags(F_VAR);
+    return forget_names(facts, s.var_writes);
 }
 
 }  // namespace
@@ -233,12 +242,17 @@ Value stays(Value w, const char* why, Value p = {}, Value n = {}, Value q = {}) 
 //  - a word of the contract's state read whole (an array's length) is below
 //    2^64 where it makes a place of memory: the memory model's assumption
 //    (alg::Top::Memory) - not made where the contract is decompiled with
-//    --exact-memory (Top::MemoryState).
+//    --exact-memory (Top::MemoryState);
+//  - two tests of the path: p is at most a sum that is at most 2^64 - 1, as
+//    each allocation checks (alg::small_by_tests).
 // The rest is what the path's facts and the ranges say of any word (Top::Word).
 
+bool paid_in_arms(Value x, Value l, const Lines& before);
 // a line before the loop surely wrote memory (or a variable set there read it)
 // at x, or at a sum of x and others, none of them negative, that doesn't wrap:
 // x is no more than the place - and nothing since changes what that is made of
+// (r12) - or wrote x bytes, or as many as such a sum: a length past 2^64 - 1 is
+// one no gas pays for
 bool paid(Value x, const Lines* before, const alg::Facts& facts) {
     auto within = [&](Value p) {
         if (p == x) return true;
@@ -250,12 +264,21 @@ bool paid(Value x, const Lines* before, const alg::Facts& facts) {
         }
         return in && l.constant_int().sign() >= 0 && alg::int_range(l, alg::Top::Word, &facts).is_word();
     };
+    // (how many bytes it wrote as the facts say now, where nothing since changes that:
+    // a call's answer copied, its size tested after)
     SmallVec<Value, 32> since;
-    auto placed = [&](Value range) {
-        if (!range.is(Op::RANGE, 2) || !(alg::range(range[1]).lo.sign() > 0) || !within(range[0])) return false;
+    auto same_since = [&](Value p) {
         for (Value l : since)
-            if (simplify::affects(l, range[0])) return false;
+            if (simplify::affects(l, p)) return false;
         return true;
+    };
+    auto placed = [&](Value range) {
+        if (!range.is(Op::RANGE, 2)) return false;
+        const Value n = range[1];
+        const bool some = alg::range(n).lo.sign() > 0 ||
+                          (alg::range(n, alg::Top::Word, &facts).lo.sign() > 0 && (n.is_int() || same_since(n)));
+        if (some && within(range[0]) && same_since(range[0])) return true;
+        return !n.is_int() && within(n) && same_since(n);
     };
     for (const Lines* b = before; b; b = b->up)
         for (usize j = b->own.size(); j-- > 0;) {
@@ -263,13 +286,39 @@ bool paid(Value x, const Lines* before, const alg::Facts& facts) {
             const Value l = b->own[j];
             since.push_back(l);
             if (l.is(Op::SETMEM, 2) && placed(l[0])) return true;
-            if (simplify::affects(l, x)) return false;
+            if (simplify::affects(l, x)) return x.is_name() && paid_in_arms(x, l, Lines{b->up, b->own.first(j)});
             if (l.is(Op::SETVAR, 2) && l[1].has_flags(F_MEM))
                 if (const simplify::EffectSummary& s = simplify::summary(l[1]); !s.mem_reads.nil())
                     for (Value r : s.mem_reads.args())
                         if (placed(r)) return true;
         }
     return false;
+}
+// (r12) l, an if past which the variable x is read, leaves it a word below 2^64
+// in each arm that goes on: a number, or what the arm's own lines paid for -
+// `_22 = 32 * n` past the write of that many bytes, 0 in the other: the length of
+// what two paths return.
+bool paid_in_arms(Value x, Value l, const Lines& before) {
+    if (!l.is(Op::IF, 3) && !l.is(Op::MERGED_IF, 3)) return false;
+    check_stack();
+    static const EvmInt small64 = (EvmInt(1) << 64) - 1;
+    const auto small = [&](Value v, const Lines& lines) {
+        return alg::range(v).hi <= small64 || paid(v, &lines, alg::Facts{});
+    };
+    for (const u32 k : {1u, 2u}) {
+        const Value arm = l[k];
+        if (!arm.is_list()) return false;
+        if (simplify::ends(arm)) continue;
+        u32 i = arm.size();
+        while (i > 0 && !simplify::affects(arm[i - 1], x)) --i;
+        const Lines here{&before, arm.args().first(i > 0 ? i - 1 : 0)};
+        // (not set there: what it was before the if)
+        if (i == 0 ? !small(x, before)
+                   : arm[i - 1].is(Op::SETVAR, 2) && arm[i - 1][0] == x ? reads_name(arm[i - 1][1], x) || !small(arm[i - 1][1], here)
+                                                                       : !paid_in_arms(x, arm[i - 1], here))
+            return false;
+    }
+    return true;
 }
 // the facts with those bounds, for the words a and b are made of
 alg::Facts place_facts(const alg::Facts& facts, Value a, Value b, const Lines* before) {
@@ -285,7 +334,7 @@ alg::Facts place_facts(const alg::Facts& facts, Value a, Value b, const Lines* b
             seen.push_back(x);
             if (alg::range(x, alg::Top::Word, &r).hi <= small64) continue;
             const bool state = alg::range(x, alg::Top::Memory, &r).hi <= small64 && !(alg::range(x, alg::Top::MemoryState, &r).hi <= small64);
-            if ((state && !alg::exact_memory()) || paid(x, before, r)) r = r.with_cond(alg::cmp(Op::LE, x, top));
+            if ((state && !alg::exact_memory()) || paid(x, before, r) || alg::small_by_tests(x, r)) r = r.with_cond(alg::cmp(Op::LE, x, top));
         }
     }
     return r;
@@ -295,7 +344,10 @@ alg::Facts place_facts(const alg::Facts& facts, Value a, Value b, const Lines* b
 std::optional<Induction> placed_induction(Value w, const alg::Facts*& facts, alg::Facts& places, const Lines* before, Value* finals,
                                           Value* bound) {
     auto ind = induction_at(w, alg::Top::Memory, facts, finals, bound);
-    if (!ind || !facts || ind->trips.nil() || ind->trips.is_int()) return ind;
+    // (trips not known: a counter that may wrap, for all the facts say - a place
+    // past a pointer two paths set, `_84 + 64 + 32 * n`, that the line which read
+    // mem[_84] bounds)
+    if (!ind || !facts || (!ind->trips.nil() && ind->trips.is_int())) return ind;
     places = place_facts(*facts, ind->bound, alg::add(ind->start, ind->offset), before);
     if (places.identity() == facts->identity()) return ind;
     facts = &places;
@@ -310,6 +362,20 @@ bool has_max(Value e) {
         if (has_max(a)) return true;
     return false;
 }
+// (r12) [a, a + n) ends where b is, or before it, by the tests of the path read as
+// inequalities of integers (algebra/entail.hpp), what the two places share taken
+// for a place's: the array a decoder copies out of the bytes a call returned lies
+// within them, `p + o + 32 * n + 32 <= p + return_data.size`, and the copy goes
+// past the buffer, to `p + ceil32(return_data.size) + 32`.
+bool ends_before(Value a, Value n, Value b, const alg::Facts& facts) {
+    SmallVec<Value, 8> shared;
+    const alg::Linear lb = alg::linear(b);
+    for (const alg::LinTerm& t : alg::linear(a).terms)
+        if (lb.coeff_of(t.term) == t.coeff) shared.push_back(alg::mul(t.coeff, t.term));
+    if (shared.empty()) return false;
+    return alg::follows_le(alg::add(a, n), b, alg::add(shared.span()), facts);
+}
+
 // (the counter: bytes from 0 in steps of 32 while below the bound)
 bool counts_bytes(const Induction& ind, bool up) {
     return up && ind.start == small(0) && ind.step == small(32) && ind.offset == small(0) && ind.cmp == Cmp::Lt;
@@ -467,7 +533,7 @@ Value to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts, co
             const bool apart = mem::overlaps(dst, src, facts) == Tri::False;
             const bool ahead = up ? alg::le(p_lo, q_lo, alg::Top::Memory, facts) == Tri::True
                                   : alg::le(q_lo, p_lo, alg::Top::Memory, facts) == Tri::True;
-            if (!apart && !ahead) {
+            if (!apart && !ahead && !(facts && (ends_before(q_lo, len, p_lo, *facts) || ends_before(p_lo, len, q_lo, *facts)))) {
                 // (iteration k reads the source's bytes [32 k, 32 k + 32), the
                 // ones before it wrote [0, 32 k) of the destination: where that
                 // starts at or past the source's first L bytes, none of those
@@ -827,6 +893,13 @@ bool copied_element(Value v) {
     return (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2)) || (v.is(Op::CALLDATA_BYTES, 2) && v[1].is_small() && v[1].small_val() < 32);
 }
 
+// (r12) v, what a write of fewer than 32 bytes stores, is bytes of the calldata or of
+// what a call returned: an element of a copy the memory pass read there
+bool given_element(Value v) {
+    while (v.is(Op::SIZED, 2) || v.is(Op::MASK_SHL, 4)) v = v[v.is(Op::SIZED) ? 1 : 3];
+    return v.is(Op::CALLDATA_BYTES, 2) || v.is(Op::CALLDATALOAD, 1) || v.is(Op::RETURNDATA_BYTES, 3);
+}
+
 // every read of memory in e (a line) known in st: none at a place that reads
 // memory itself, each read made of known bytes only
 bool reads_known(Value e, const mem::MemState& st) {
@@ -855,7 +928,9 @@ constexpr usize kMaxUnrolledLines = 8;
 // start values set (none reading a variable of the loop), then, once per
 // iteration, the body and the CONTINUE's SETVARs (in an order that sets them
 // all at once) - what run_once does for one. Exact: the same statements in
-// the same order. Its condition, which the loop evaluates before each
+// the same order (r12: or bytes of fewer than a word of the calldata, of what
+// a call returned: what the memory pass read there of a copy of it).
+// Its condition, which the loop evaluates before each
 // iteration and once more, must change nothing, fail never and read no
 // memory (a read past msize grows it): the induction decided every one of
 // them. Unrolled only where it reads what the lines before it wrote (before:
@@ -874,7 +949,8 @@ bool run_few(Value w, const alg::Facts* facts, const Lines& before, SmallVec<Val
     for (usize i = 0; i < lines; ++i) {
         const Value x = body[i];
         if (x.is(Op::SETMEM, 2)) {
-            if (!copied_element(x[1])) return false;
+            const bool narrow = x[0].is(Op::RANGE, 2) && x[0][1].is_small() && x[0][1].small_val() < 32;
+            if (!copied_element(x[1]) && !(narrow && given_element(x[1]))) return false;
         } else if (x.is(Op::STORE, 4)) {
             if (!copied_element(x[3])) return false;
         } else {
@@ -973,6 +1049,60 @@ bool drop_counting(Value w, const alg::Facts* facts, SmallVec<Value, 32>& out, b
 // loops_to_setmems' walk: the path's facts carried (an IF's condition in its
 // branches, after it what the branch that goes on knows; what a line writes
 // forgotten after it, what a loop writes in it and after it)
+// (r12) A loop tested where its lines end, `while True: ...; if s + 1 < n: s = s +
+// 1, continue` and left otherwise, whose test holds where it starts too, as the
+// loop with that test at its head - `while s < n: ...; s = s + 1` -; NIL when it
+// isn't one. An iteration but the first runs where the test held for the values it
+// was given, the first by the path's facts: the same iterations, each test asked at
+// the same moment. But the variables: left at its end, the loop keeps the ones its last
+// iteration had; at its head, they have moved once more (moved: each set to what it
+// was, `s - 1`). The lines of the body that this test decides - `assert s < n` -
+// go. facts: those that hold at each of its heads.
+Value tested_first(Value w, const alg::Facts& entry, const alg::Facts& facts, Value& moved) {
+    const Value body = w[1], id = w[2], starts = w[3];
+    if (!body.is_list() || body.size() < 2 || !starts.is_list() || alg::eval_bool(w[0], nullptr) != Tri::True) return Value();
+    const Value end = body[body.size() - 1];
+    if (!end.is(Op::IF, 3)) return Value();
+    Value next, test;
+    for (u32 s = 1; s < 3; ++s)
+        if (end[s].size() == 1 && end[s][0].is(Op::CONTINUE, 2) && end[s][0][0] == id && end[3 - s].size() == 0) {
+            next = end[s][0][1];
+            test = s == 1 ? alg::to_bool(end[0]) : alg::iszero(end[0]);
+        }
+    if (next.nil() || !next.is_list()) return Value();
+    for (u32 i = 0; i + 1 < body.size(); ++i)
+        if (has_jump_to(body[i], id)) return Value();
+    SmallVec<Value, 4> names, before;
+    for (Value x : next.args()) {
+        const std::optional<Value> d = x.is(Op::SETVAR, 2) ? alg::const_diff(x[1], x[0]) : std::nullopt;
+        if (!d) return Value();
+        names.push_back(x[0]);
+        before.push_back(mk(Op::SETVAR, x[0], alg::sub(x[0], *d)));
+    }
+    moved = mk_list(before.span());
+    const Value head = at(test, names.span(), moved);
+    if (alg::eval_bool(at(head, names.span(), starts), &entry) != Tri::True) return Value();
+    SmallVec<Value, 8> lines;
+    bool same = true;  // (nothing yet that the test reads may have changed)
+    const alg::Facts in = facts.with(head, true);
+    for (u32 i = 0; i + 1 < body.size(); ++i) {
+        const Value l = body[i];
+        const Tri t = same && l.is(Op::IF, 3) ? alg::eval_bool(l[0], &in) : Tri::None;
+        if (t != Tri::None) {
+            const Value on = l[t == Tri::True ? 1u : 2u];
+            for (Value x : on.args()) lines.push_back(x);
+        } else {
+            lines.push_back(l);
+        }
+        same = same && !simplify::affects(l, head);
+    }
+    lines.push_back(mk(Op::CONTINUE, id, next));
+    cx().pcs.inherit(lines.back(), end);
+    const Value r = mk(Op::WHILE, head, mk_trace(lines.span()), id, starts);
+    cx().pcs.inherit(r, w);
+    return r;
+}
+
 class SetmemWalk {
 public:
     // cut: copies in words may be cut where the next line covers their
@@ -1011,9 +1141,21 @@ public:
                 case Op::IF:
                 case Op::MERGED_IF: {
                     const Value c = l[0];
+                    // (r12: what it says of the words of memory variables
+                    // hold, said of the variables: held_)
+                    const Value cn = by_names(c);
+                    auto with = [&](const alg::Facts& f, bool holds) {
+                        const alg::Facts g = f.with(c, holds);
+                        return cn == c ? g : g.with(cn, holds);
+                    };
+                    const SmallVec<Held, 8> held0 = held_;
                     const Lines here{up, std::span<const Value>(out.data(), out.size())};
-                    const Value tt = l[1].has_flags(F_LOOPCTL) ? trace(l[1], facts.with(c, true), dual_ ? ef.with(c, true) : ef, &here) : l[1];
-                    const Value ee = l[2].has_flags(F_LOOPCTL) ? trace(l[2], facts.with(c, false), dual_ ? ef.with(c, false) : ef, &here) : l[2];
+                    const Value tt =
+                        l[1].has_flags(F_LOOPCTL) ? trace(l[1], with(facts, true), dual_ ? with(ef, true) : ef, &here) : l[1];
+                    held_ = held0;
+                    const Value ee =
+                        l[2].has_flags(F_LOOPCTL) ? trace(l[2], with(facts, false), dual_ ? with(ef, false) : ef, &here) : l[2];
+                    held_ = held0;
                     Value r = mk_like(l, std::span<const Value>({c, tt, ee}));
                     cx().pcs.inherit(r, l);
                     changed |= r != l;
@@ -1025,15 +1167,13 @@ public:
                     const alg::Facts floors = simplify::floor_walk(facts, r);
                     const alg::Facts efloors = dual_ ? simplify::floor_walk(ef, r) : alg::Facts{};
                     const bool t_ends = simplify::ends(tt), e_ends = simplify::ends(ee);
-                    if (t_ends && !e_ends) {
-                        facts = facts.with(c, false);
-                        if (dual_) ef = ef.with(c, false);
-                    } else if (e_ends && !t_ends) {
-                        facts = facts.with(c, true);
-                        if (dual_) ef = ef.with(c, true);
+                    if (t_ends != e_ends) {
+                        facts = with(facts, e_ends);
+                        if (dual_) ef = with(ef, e_ends);
                     }
                     facts = after(facts, r, floors);
                     if (dual_) ef = after(ef, r, efloors);
+                    hold(l);
                     break;
                 }
                 case Op::WHILE: {
@@ -1053,26 +1193,53 @@ public:
                         ehead = simplify::floors_from(ekept, simplify::floor_loop(ebase, l));
                         ein = simplify::floors_from(ekept, simplify::floor_loop_inside(ebase, l));
                     }
+                    // (what holds in every iteration, and past them)
+                    hold(l);
+                    const SmallVec<Held, 8> held0 = held_;
                     Value b = trace(l[1], head.with(l[0], true), dual_ ? ehead.with(l[0], true) : ehead);
+                    held_ = held0;
                     Value x = b == l[1] ? l : mk(Op::WHILE, l[0], b, l[2], l[3]);
                     if (x != l) cx().pcs.inherit(x, l);
                     WordCopy copy;
                     if (mem::why_on()) tl_stays = Stays{};
                     const Lines here{up, std::span<const Value>(out.data(), out.size())};
+                    // (r12: what it writes and reads over all its iterations is
+                    // made of the values where it starts - bound, trips, first
+                    // and last places -: decided with all that holds there, not
+                    // what holds at every head: `if mem[992] > 10: revert`, the
+                    // copy of mem[992] words from 1024 to 1504 - the write that
+                    // may be over the bound for the loop's summary is not, once
+                    // its range is known. But what is known of its own
+                    // variables: a word as the body reads it is of any turn)
+                    const alg::Facts at_start = forget_vars(facts, l);
                     Value r = x;
                     // (in_words: the loop as it is, or with its test's end written
                     // out, the shorter; else with its starts written out too)
+                    Value moved;
+                    if (const Value y = tested_first(x, facts, in, moved); !y.nil())
+                        if (const Value q = to_setmem(y, opts_, &in, &unread_, nullptr, cut_, &here); q.is_list()) {
+                            // (past the loop the variables are those of its last iteration)
+                            SmallVec<Value, 8> ls;
+                            for (Value s : q.args()) {
+                                Value z = s;
+                                for (Value m : moved.args())
+                                    if (s.is(Op::SETVAR, 2) && s[0] == m[0]) z = mk(Op::SETVAR, s[0], alg::add(s[1], alg::sub(m[1], m[0])));
+                                if (z != s) cx().pcs.inherit(z, s);
+                                ls.push_back(z);
+                            }
+                            r = mk_trace(ls.span());
+                        }
                     for (u32 tries = 0; tries < (opts_.in_words ? 3u : 1u) && !(tries == 2 && r.is_list()); ++tries) {
                         const Value y = tries ? written_out(x, here, tries == 2) : x;
                         if (tries && y == x) continue;
                         WordCopy c;
-                        Value q = to_setmem(y, opts_, &in, &unread_, cut_ ? &c : nullptr, cut_, &here);
+                        Value q = to_setmem(y, opts_, &at_start, &unread_, cut_ ? &c : nullptr, cut_, &here);
                         if (c.tail && !(i + 1 < t.size() && tail_covered(c, t[i + 1], &head, true))) {
-                            q = opts_.in_words ? to_setmem(y, opts_, &in, &unread_, nullptr, cut_, &here)
+                            q = opts_.in_words ? to_setmem(y, opts_, &at_start, &unread_, nullptr, cut_, &here)
                                                : stays(y, "apart but for the last word's rest, which nothing covers", c.p_lo, c.len, c.exact[0][0]);
                             c = WordCopy{};
                         }
-                        if (!q.is_list()) q = to_store(y, &in, &unread_, &here);
+                        if (!q.is_list()) q = to_store(y, &at_start, &unread_, &here);
                         // (a length that is still the larger of an end and its start: the loop says it better)
                         if (opts_.in_words && q.is_list() && q.size() > 0 && has_max(q[q.size() - 1]) && !has_max(x)) continue;
                         if (q.is_list() && (!r.is_list() || parts_of(q) < parts_of(r))) {
@@ -1116,8 +1283,8 @@ public:
                         out.push_back(r);
                         if (mem::why_on() && tl_stays.why) mem::why_loop(tl_stays.why, tl_stays.dst, tl_stays.src, x);
                     }
-                    facts = head;
-                    if (dual_) ef = ehead;
+                    facts = simplify::floor_exit(head, x);
+                    if (dual_) ef = simplify::floor_exit(ehead, x);
                     break;
                 }
                 default:
@@ -1128,6 +1295,23 @@ public:
                     // the other facts forgotten as the line changes them)
                     facts = after(facts, l, simplify::floor_transfer(facts, l));
                     if (dual_) ef = after(ef, l, simplify::floor_transfer(ef, l));
+                    // (r12) the bytes written, and the place they start at, are
+                    // below 2^64, whatever they are made of - a run past the
+                    // line paid for the memory up to there -: the trips of a
+                    // copy placed by it (`while s < p + 32 * n + 32`, s from p +
+                    // 32 on, past a write at p)
+                    {
+                        SmallVec<Value, 2> ran;
+                        if (l.is(Op::SETMEM, 2)) simplify::access_bounds(l, facts, ran);
+                        if (l.is(Op::SETMEM, 2) && l[0].is(Op::RANGE, 2) && l[0][0].is_name() && l[0][1].is_small() &&
+                            l[0][1].small_val() > 0 && ran.empty())
+                            ran.push_back(mk(Op::LE, l[0][0], (EvmInt::pow2(64) - EvmInt(1)).value()));
+                        for (Value c : ran) {
+                            facts = facts.with(c, true);
+                            if (dual_) ef = ef.with(c, true);
+                        }
+                    }
+                    hold(l);
                     break;
             }
         }
@@ -1135,6 +1319,39 @@ public:
     }
 
 private:
+    // (r12) The variables set to a word of memory that still holds it: a test
+    // of the word reads it (the variables' values are put where they are read)
+    // - `_8 = mem[p]`, `if mem[p] > 2^64 - 1: revert` -, the loop that copies
+    // _8 words, past the write of the length of the array it makes, the
+    // variable: the test is one of the variable too.
+    struct Held {
+        Value read, name;
+    };
+    static constexpr usize kMaxHeld = 16;
+    SmallVec<Held, 8> held_;
+    // past the line l: those it changes gone, the one it sets
+    void hold(Value l) {
+        const simplify::EffectSummary& s = simplify::summary(l);
+        usize n = 0;
+        for (usize k = 0; k < held_.size(); ++k)
+            if (!simplify::changes(s, simplify::summary(held_[k].read)) && !simplify::changes(s, simplify::summary(held_[k].name)))
+                held_[n++] = held_[k];
+        while (held_.size() > n) held_.pop_back();
+        if (!l.is(Op::SETVAR, 2) || n >= kMaxHeld) return;
+        const Value name = l[0], read = l[1];
+        if (name.is_name() && read.is(Op::MEM, 1) && !read.has_flags(F_MSIZE) && !reads_any(read, {&name, 1}))
+            held_.push_back(Held{read, name});
+    }
+    // e with the words they hold as those variables
+    Value by_names(Value e) const {
+        if (held_.empty()) return e;
+        SmallVec<Value, 8> from, to;
+        for (const Held& h : held_) {
+            from.push_back(h.read);
+            to.push_back(h.name);
+        }
+        return read_as(e, from.span(), to.span());
+    }
     static bool with_loop(Value l) {
         return l.is(Op::WHILE) || ((l.is(Op::IF) || l.is(Op::MERGED_IF)) && l.has_flags(F_LOOPCTL));
     }
@@ -1316,7 +1533,20 @@ private:
 
 }  // namespace
 
-Value loop_to_setmem(Value w, const RewriteOptions& opts) { return to_setmem(w, opts, nullptr, nullptr); }
+Value loop_to_setmem(Value w, const RewriteOptions& opts, const alg::Facts* facts) {
+    return to_setmem(w, opts, facts, nullptr);
+}
+
+Value trips_under(Value w, const alg::Facts* facts) {
+    if (!w.is(Op::WHILE, 4) || !w[1].is_list() || !w[3].is_list()) return Value();
+    Value bound;
+    const auto ind = induction_at(w, alg::Top::Memory, facts, nullptr, &bound);
+    return ind && bound.nil() ? ind->trips : Value();
+}
+
+std::optional<Induction> induction_reading(Value w, const alg::Facts* facts, Value& bound) {
+    return induction_at(w, alg::Top::Word, facts, nullptr, &bound);
+}
 
 std::optional<WordCopyLoop> word_copy(Value w, const alg::Facts* facts) {
     if (!w.is(Op::WHILE, 4) || !w[1].is_list() || w[1].size() != 2) return std::nullopt;
@@ -1536,9 +1766,57 @@ bool steps_additive(Value body, Value id, Value v) {
     return true;
 }
 
+// (r12) What the variables set before a loop still hold of the slots of the
+// storage - a slot, a word one is hashed from. A loop that fills an array of the
+// storage may change, for all its lines tell, the word the array's start is
+// hashed from - `proposals[proposalCount].targets`, the count read again -, and
+// that start would be another at every iteration. Read as the variables set to
+// it, `sha3(_90)`, it is the same word before the loop, and one no line of the
+// loop changes.
+class HeldSlots {
+public:
+    // past the line l: what it changes gone, what it sets
+    void past(Value l) {
+        drop(l);
+        if (!l.is(Op::SETVAR, 2) || !l[0].is_name(NameKind::TMP) || held_.size() >= kMaxHeld) return;
+        const Value name = l[0], v = l[1];
+        if (!v.has_flags(F_STORAGE) || !(v.is(Op::STORAGE, 3) || !sha3_term(v).nil()) || reads_name(v, name)) return;
+        held_.push_back(Held{v, name});
+    }
+    void drop(Value l) {
+        if (held_.empty()) return;
+        const simplify::EffectSummary& s = simplify::summary(l);
+        usize n = 0;
+        for (const Held& h : held_)
+            if (!simplify::changes(s, simplify::summary(h.value)) && !simplify::changes(s, simplify::summary(h.name))) held_[n++] = h;
+        while (held_.size() > n) held_.pop_back();
+    }
+    // e, those of its words that they hold as these variables
+    Value read_through(Value e) const {
+        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        for (const Held& h : held_)
+            if (e == h.value) return h.name;
+        check_stack();
+        SmallVec<Value, 8> args;
+        bool changed = false;
+        for (Value a : e.args()) {
+            args.push_back(read_through(a));
+            changed |= args.back() != a;
+        }
+        return !changed ? e : alg::is_pure(e.op()) ? alg::apply(e.op(), args.span()) : mk_like(e, args.span());
+    }
+
+private:
+    struct Held {
+        Value value, name;
+    };
+    static constexpr usize kMaxHeld = 16;
+    SmallVec<Held, 4> held_;
+};
+
 // the loop with its variables starting at a storage array's start moved;
 // the lines replacing it (the WHILE, then v set back), or {w}
-void propagate_one(Value w, SmallVec<Value, 4>& out) {
+void propagate_one(Value w, const HeldSlots& held, SmallVec<Value, 4>& out) {
     out.clear();
     out.push_back(w);
     const Value sv = w[3];
@@ -1551,10 +1829,14 @@ void propagate_one(Value w, SmallVec<Value, 4>& out) {
     for (usize i = 0; i < names.size(); ++i) {
         const Value cur = out[0];
         const Value v = names[i];
-        const Value h = sha3_term(setvar_of(cur[3], v));
-        if (h.nil()) continue;
+        const Value start = sha3_term(setvar_of(cur[3], v));
+        if (start.nil()) continue;
         // h the same in every iteration and after the loop
-        if (simplify::changes(simplify::summary(cur), simplify::summary(h))) continue;
+        Value h = start;
+        if (simplify::changes(simplify::summary(cur), simplify::summary(h))) {
+            h = held.read_through(start);
+            if (h == start || simplify::changes(simplify::summary(cur), simplify::summary(h))) continue;
+        }
         // v set only by SETVARs and setvars (not a precompile's or an internal call's result)
         bool other = false;
         {
@@ -1581,7 +1863,7 @@ void propagate_one(Value w, SmallVec<Value, 4>& out) {
         SmallVec<Value, 8> items;
         const Value cur_sv = cur[3];
         for (Value x : cur_sv.args())
-            items.push_back(x.is(Op::SETVAR, 2) && x[0] == v ? mk(Op::SETVAR, v, alg::sub(x[1], h)) : x);
+            items.push_back(x.is(Op::SETVAR, 2) && x[0] == v ? mk(Op::SETVAR, v, alg::sub(x[1], start)) : x);
         Value nw = mk(Op::WHILE, sh.expr(cur[0]), sh.trace(cur[1]), cur[2], mk_like(cur_sv, items.span()));
         cx().pcs.inherit(nw, w);
         out[0] = nw;
@@ -1591,9 +1873,8 @@ void propagate_one(Value w, SmallVec<Value, 4>& out) {
     }
 }
 
-}  // namespace
-
-Value propagate_storage_in_loops(Value trace) {
+// (held: what the variables hold where the list starts)
+Value propagate_slots(Value trace, HeldSlots held) {
     if (!trace.is_list() || !trace.has_flags(F_LOOPCTL)) return trace;
     check_stack();
     SmallVec<Value, 32> out;
@@ -1603,12 +1884,13 @@ Value propagate_storage_in_loops(Value trace) {
         poll();
         if (!l.is_expr() || !l.has_flags(F_LOOPCTL)) {
             out.push_back(l);
+            held.past(l);
             continue;
         }
         switch (l.op()) {
             case Op::IF:
             case Op::MERGED_IF: {
-                Value t = propagate_storage_in_loops(l[1]), e = propagate_storage_in_loops(l[2]);
+                Value t = propagate_slots(l[1], held), e = propagate_slots(l[2], held);
                 Value r = mk_like(l, std::span<const Value>({l[0], t, e}));
                 cx().pcs.inherit(r, l);
                 changed |= r != l;
@@ -1616,19 +1898,26 @@ Value propagate_storage_in_loops(Value trace) {
                 break;
             }
             case Op::WHILE: {
-                Value b = propagate_storage_in_loops(l[1]);
+                HeldSlots inside = held;
+                inside.drop(l);
+                Value b = propagate_slots(l[1], inside);
                 Value x = b == l[1] ? l : mk(Op::WHILE, l[0], b, l[2], l[3]);
                 if (x != l) cx().pcs.inherit(x, l);
-                propagate_one(x, repl);
+                propagate_one(x, held, repl);
                 changed |= repl.size() != 1 || repl[0] != l;
                 for (Value y : repl) out.push_back(y);
                 break;
             }
             default: out.push_back(l); break;
         }
+        held.drop(l);
     }
     return changed ? mk_trace(out.span()) : trace;
 }
+
+}  // namespace
+
+Value propagate_storage_in_loops(Value trace) { return propagate_slots(trace, HeldSlots{}); }
 
 Value rename_var(Value trace, Value from, Value to) {
     if (from == to) return trace;

@@ -408,6 +408,29 @@ bool widen_fields(SmallVec<Acc, 8>& terms) {
     return changed;
 }
 
+// (r12) The low bits of a word beside the rest of another that has the same: a
+// mask's sum drops what its low bits don't read - `(p - 352) % 32` is `p % 32` -,
+// so what is left of a buffer's bytes past its whole words, `floor32(p - 352) +
+// p % 32`, was two terms of two words. The low field is the other's where its
+// mask of that word is the same expression: the two are one word then, or one
+// field of it (merge_fields).
+bool rebase_low_fields(SmallVec<Acc, 8>& terms) {
+    bool changed = false;
+    for (Acc& a : terms) {
+        if (a.off != 0 || a.size >= 256 || a.k.is_zero()) continue;
+        const u32 p = tz(a.k);
+        for (const Acc& b : terms) {
+            if (b.off != a.size || b.base == a.base || b.k.is_zero() || tz(b.k) != p + u32(b.off)) continue;
+            if (pan::sar(Word256::of(p), a.k) != pan::sar(Word256::of(tz(b.k)), b.k)) continue;
+            if (mask_concrete(a.size, 0, 0, b.base, 0) != mask_concrete(a.size, 0, 0, a.base, 0)) continue;
+            a.base = b.base;
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
+
 Value add_terms(SmallVec<Acc, 8>& terms, Word256 c, int round) {
     // merge equal keys, until stable (a merged coefficient may shorten a field)
     auto sort_terms = [&] {
@@ -424,6 +447,7 @@ Value add_terms(SmallVec<Acc, 8>& terms, Word256 c, int round) {
         sort_terms();
         while (!terms.empty() && terms.back().k.is_zero()) terms.pop_back();
         if (widen_fields(terms)) sort_terms();
+        if (rebase_low_fields(terms)) sort_terms();
         bool merged = false;
         SmallVec<Acc, 8> out;
         for (const Acc& a : terms) {
@@ -605,6 +629,28 @@ Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
                 keep.push_back(t);
             }
             if (dropped) return mask_concrete(s, o, h, add(keep.span()), depth + 1);
+            // (r12) one term with no bit from o up among multiples of 2^o: no
+            // carry into the field, which is that of the others - 32 * n + 31
+            // rounded down to words is 32 * n: the bytes of n elements, what a
+            // loop up to `start + 32 * n` runs over. A number is its multiple of
+            // 2^o and what is left, that one term: ceil32(n) + 68 rounded down
+            // is ceil32(n) + 64, modulo 2^256 too
+            if (o > 0) {
+                keep.clear();
+                usize low = 0;
+                for (Value t : x.args()) {
+                    if (low_zero_bits(t) >= o) {
+                        keep.push_back(t);
+                    } else if (is_const(t)) {
+                        const Word256 up = pan::shl(Word256::of(u64(o)), pan::shr(Word256::of(u64(o)), cw(t)));
+                        if (!up.is_zero()) keep.push_back(signed_value(up));
+                        ++low;
+                    } else {
+                        low += max_bits(t) <= o ? 1 : 2;
+                    }
+                }
+                if (low == 1 && !keep.empty()) return mask_concrete(s, o, h, add(keep.span()), depth + 1);
+            }
             break;
         }
         case Op::OR: {
@@ -829,6 +875,14 @@ Value mul(Value a, Value b) {
         Word256 k = cw(a);
         if (k.is_zero()) return small(0);
         if (k == Word256::of(1)) return b;
+        // (r12) the low bits of a slot's word that the product's own zeroes
+        // push up to the top: as many times the word itself (eff_size, for
+        // the field of a word that is read) - 32 * uint251(length), the
+        // bytes of the words a copy counted, is 32 * length. Not a field of
+        // whole bytes, a variable of its own: `nativeWrap << 96`
+        if (b.is(Op::STORAGE, 3) && b[1] == small(0) && b[0].is_small() && b[0].small_val() > 0 &&
+            b[0].small_val() < 256 && b[0].small_val() % 8 && b[0].small_val() + i64(tz(k)) >= 256)
+            b = mk(Op::STORAGE, small(256), small(0), b[2]);
         return mk(Op::MUL, signed_value(k), b);
     }
     Key2 key = a.raw() < b.raw() ? Key2{a.raw(), b.raw()} : Key2{b.raw(), a.raw()};

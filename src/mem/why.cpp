@@ -70,12 +70,17 @@ std::string text(Value v) {
 
 }  // namespace
 
-void why_trace() { std::fprintf(stderr, "MEMWHY\ttrace\n"); }
+void why_trace(bool second) { std::fprintf(stderr, second ? "MEMWHY\tsecond\n" : "MEMWHY\ttrace\n"); }
+void why_taken() { std::fprintf(stderr, "MEMWHY\ttaken\n"); }
 
 void why_read(const char* kind, const Lost* lost, bool whole, Value range) {
     std::fprintf(stderr, "MEMWHY\tread\t%s\t%s%s%s\t%s\t%s\t%s\n", kind, lost && lost->loop ? "loop " : "",
                  loss_name(lost ? lost->why : Loss::Never), lost && !whole ? " in part" : "", text(range).c_str(),
                  text(lost ? lost->by : Value()).c_str(), text(lost ? lost->value : Value()).c_str());
+}
+
+void why_head(Value what, Value value, Value line, Value now) {
+    std::fprintf(stderr, "MEMWHY\thead\t%s\t%s\t%s\t%s\n", text(what).c_str(), text(value).c_str(), text(line).c_str(), text(now).c_str());
 }
 
 void why_loop(const char* cause, Value range, Value source, Value loop) {
