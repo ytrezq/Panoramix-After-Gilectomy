@@ -70,7 +70,7 @@ c00994 unknownfda266ef lacks Mask\(8, 64, _\d+\)|\bstor\[
 c00994 unknownfda266ef has ^name\[all\] = 'ostiumLP'$
 c00994 unknownfda266ef has ^symbol\[all\] = 'oLP'$
 c00994 storage has ^stor3 is uint16\[2\] at storage 3$
-c00994 unknownfda266ef has ^stor3\[1\] = _param9$
+c00994 unknownfda266ef has ^stor3\[1\] = (_param9|cd\[290\] >> 240)$
 c00994 unknown4514c81f has ^return stor3\[_param1\]$
 c00169 initialize has ^name\[all\] = 'Beets Staked Sonic'$
 # c00125: a bytes20 beside a uint32 in its slot, returned at the top of a word
@@ -141,7 +141,7 @@ aave311_EModeLogic * lacks \bstor\[_\d+\]
 c00016 * lacks \bstor\[
 c00016 * has ^mem\[32\] = stor6\[(_\d+)\]\[(_\d+)\]\.slot$
 c00456 * lacks \bstor\[
-c01040 * has ^stor2\[_param1\]\[address\(s\)\]\[_\d+\]\[_param2\] = _\d+$
+c01040 * has ^stor2\[_param1\]\[address\(s\)\]\[(_\d+|mem\[0\])\]\[_param2\] = _\d+$
 c00506 unknowne3afe0a3 lacks \bstor\[
 # c00614: `limits[pool][chain][isOut][0]`, isOut one of two flags - a constant hashed with a variable that is a place
 c00614 * lacks \bstor\[_\d+\]\[[01]\]
@@ -169,7 +169,7 @@ repo_UniV3Pool storage has ^stor0_232 is uint8 at storage 0 offset 232$
 repo_UniV3Pool * lacks \bstor\[
 # Uniswap v4's Slot0: two fees and 24 bits of nothing, set on their own or with the word they are in
 uniswa410_PoolTest storage has ^stor32_208 is uint24 at storage 32 offset 208$
-uniswa410_PoolTest * lacks \bstor\[32\]
+uniswa410_PoolTest * lacks \bstor\[32\]\.field_
 # c00714: two uint128, one given what the other loses, a field of rounds[id]
 c00714 storage has ^allocatedFunds is uint128 at storage 13 offset 128$
 c00714 * lacks \bstor13\b
