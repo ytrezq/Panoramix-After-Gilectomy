@@ -113,6 +113,7 @@ bool short_place(const LeastValue& v) {
 
 // the list of trace (0: nothing to say)
 u32 least_list(Value trace) {
+    if (!run_flags().least_values) return 0;
     LeastLists& st = cx().state<LeastLists>();
     if (const u32* k = st.index.find(trace)) return *k - 1;
     alg::LeastTable t;

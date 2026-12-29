@@ -122,6 +122,20 @@ private:
     Memo<Value, Value> traces_;
 };
 
+// the `size` bits at off, computed at runtime, of a slot counted from an
+// array's first one - its data's, a hash, or (fixed) a constant slot -: an
+// element of it, that has the rest of its index in the slot (packed)
+bool packed_element(Value slot, Value off, Value size, bool fixed = false) {
+    if (!slot.is(Op::ADD) || off.is_int()) return false;
+    bool start = false;
+    SmallVec<Value, 8> rest;
+    for (Value t : slot.args()) {
+        if (!start && (t.is(Op::SHA3) || (fixed && t.is_int()))) start = true;
+        else rest.push_back(t);
+    }
+    return start && !rest.empty() && !packed(alg::add(rest.span()), off, size).nil();
+}
+
 // python narrow(): a read of the storage as wide as what's used of it - of
 // Mask(32, 72, storage(104, 0, x)), the bits 72 to 104: storage(32, 72, x) << 72
 class Narrow final : public TraceMap {
@@ -142,12 +156,18 @@ public:
                 const Value shl = moff ? alg::add(m->shl, small(moff)) : m->shl;
                 r = alg::mask(small(size), small(0), shl, mk(Op::STORAGE, small(size), small(s_off + moff), m->x[2]));
             }
-        } else if (m && m->size.is_small() && !m->off.is_int() && m->x.is(Op::STORAGE, 3) && is_small(m->x[0], 256) &&
-                   is_small(m->x[1], 0) && m->size.small_val() > 0 && m->size.small_val() <= 256 &&
-                   m->shl == alg::mul(small(-1), m->off) && in_word(m->off)) {
+        } else if (m && m->size.is_small() && !m->off.is_int() && word_read(m->x) && m->size.small_val() > 0 &&
+                   m->size.small_val() <= 256 && in_word(m->off) &&
+                   (m->shl == alg::mul(small(-1), m->off) || (minus(m->shl, m->off) && value_at(m->x[2], m->off, m->size)))) {
             // the bits at an offset computed at runtime (below 256) moved to
             // the bit 0: a read of them (python's VM made it so)
             r = mk(Op::STORAGE, m->size, m->off, m->x[2]);
+        } else if (m && m->size.is_small() && is_small(m->off, 0) && is_small(m->shl, 0) && m->x.is(Op::SHR, 2) &&
+                   word_read(m->x[1]) && value_at(m->x[1][2], m->x[0], m->size)) {
+            // ... the word moved by it, then the low ones, an element's - so
+            // none of them is from past the word (c00994's uint16[2]:
+            // `stor[3 + i / 16] >> 16 * (i % 16)`)
+            r = mk(Op::STORAGE, m->size, m->x[0], m->x[1][2]);
         }
         if (r.is(Op::ADD)) r = word_of_fields(r);
         memo_.put(e, r);
@@ -155,6 +175,17 @@ public:
     }
 
 private:
+    static bool word_read(Value v) { return v.is(Op::STORAGE, 3) && is_small(v[0], 256) && is_small(v[1], 0); }
+    // shl is -off: as the algebra makes it, or around an offset just narrowed
+    // (an index that is a field of the storage: CryptoKitties' cooldowns[kitty.cooldownIndex])
+    static bool minus(Value shl, Value off) {
+        return shl == alg::mul(small(-1), off) || (shl.is(Op::MUL, 2) && is_small(shl[0], -1) && shl[1] == off);
+    }
+    // ... of an array of packed values: bytes, no flags the code counts in a
+    // word by itself (`(bits[i / 256] >> i % 256) % 2`, its arithmetic)
+    static bool value_at(Value slot, Value off, Value size) {
+        return size.small_val() >= 8 && packed_element(slot, off, size, true);
+    }
     // v below 256 (2^k x below 2^(k + the bits of x))
     static bool in_word(Value v) {
         const auto up = v.is(Op::MUL, 2) ? alg::to_exp2(v[0]) : std::nullopt;
@@ -406,7 +437,7 @@ public:
             i.ok = !i.bad && i.value.is(Op::STORAGE, 3) && is_small(i.value[0], 256) && is_small(i.value[1], 0) &&
                    !i.size.nil() && i.size.is_small();
             i.fixed = i.ok && stable(i.off);
-            if (i.ok && !i.fixed && element(i.value[2], i.off, i.size)) at_uses.add(i.name, i.off);
+            if (i.ok && !i.fixed && packed_element(i.value[2], i.off, i.size)) at_uses.add(i.name, i.off);
         }
         if (at_uses.any()) at_uses.walk(trace);
         for (Info& i : infos_) i.ok = i.ok && (i.fixed || at_uses.same(i.name));
@@ -442,18 +473,6 @@ private:
         bool bad = false, ok = false, fixed = false;
     };
 
-    // the bits at off of a slot of an array's data: the element that has the
-    // rest of its index in the slot (packed)
-    static bool element(Value slot, Value off, Value size) {
-        if (!slot.is(Op::ADD)) return false;
-        bool data = false;
-        SmallVec<Value, 8> rest;
-        for (Value t : slot.args()) {
-            if (t.is(Op::SHA3) && !data) data = true;
-            else rest.push_back(t);
-        }
-        return data && !rest.empty() && !packed(alg::add(rest.span()), off, size).nil();
-    }
     // what moves a field at off to the bit 0
     static Value moved(Value off) { return off.is_small() ? small(-off.small_val()) : alg::mul(small(-1), off); }
     // a field of a variable where it is in it, whole: zero when it is, moved
@@ -1319,6 +1338,7 @@ struct Fn {
     FunctionInfo* info;
     Value trace;         // being rewritten
     u32 tag0 = 0, tag1 = 0;  // its tags (Held): [tag0, tag1)
+    bool marks = false;      // it has slots marked among its values (carry_keys)
 };
 
 // The lines of a trace each word of the storage is read or written in, a
@@ -1437,7 +1457,8 @@ private:
     Value typed_form(const Access& a, bool write);
     Value joined_form(const Access& a);
     Value slot_place(Value slot);
-    Value slots_named(Value trace);
+    Value text_form(Value slot, Value word);
+    Value slots_named(Value trace, usize fn);
     Base offset_base(Value e, usize access);
     bool input_pointer_in(Value e, usize access);
     bool index_in_loops(Value slot, u32 fn, bool scales = true);
@@ -1454,7 +1475,7 @@ private:
     };
     Read getter_path(std::optional<u32> t, std::span<const Step> sts, i64 size, Value off, bool array = false);
     bool only_member(const Root& r, const Read& m, i64 size);
-    Value rewrite(Value trace);
+    Value rewrite(Value trace, bool marks = false);
     Value getter_trace(usize fn);
 
     std::vector<Fn>& fns_;
@@ -1605,9 +1626,12 @@ void Analysis::find_accesses() {
     known_.resize(fns_.size());
     by_webs_.clear();
     by_webs_.resize(fns_.size());
-    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, u32 fn) {
+    auto add = [&](const Access& a, Written w, bool cut, bool read, Range together, bool alone, bool packed, bool computed, bool truth, u32 fn) {
         accesses_.add(a, w, cut, read, together, alone);
         const usize at = *accesses_.index(a);
+        if (packed) accesses_.pack(a);
+        if (computed) accesses_.compute(a);
+        if (!truth) accesses_.number(a);
         if (where_.size() <= at) where_.resize(at + 1);
         if (where_[at].empty() || where_[at].back() != fn) where_[at].push_back(fn);
     };
@@ -1615,7 +1639,8 @@ void Analysis::find_accesses() {
         Accesses own;
         own.find(fns_[i].trace);
         for (usize k = 0; k < own.size(); ++k)
-            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), i);
+            add(own[k], own.written(k), own.cut(k), own.read(k), own.together(k), !own.whole_word(k), own.packed(k), own.computed(k),
+                own.truth(k), i);
     }
     where_.resize(accesses_.size());
     steps_.assign(accesses_.size(), std::nullopt);
@@ -1706,7 +1731,8 @@ void Analysis::find_accesses() {
         if (steps_[i] && a.size.is_small())
             roots_[steps_[i]->root].accs.push_back(
                 RootAccess{steps_[i]->steps, a.size, a.off, accesses_.written(i), lines[i], accesses_.cut(i), accesses_.read(i),
-                           accesses_.together(i), accesses_.whole_word(i)});
+                           accesses_.together(i), accesses_.whole_word(i), accesses_.packed(i), accesses_.computed(i),
+                           accesses_.truth(i)});
     }
 }
 
@@ -2017,6 +2043,10 @@ void Analysis::merge_struct_arrays() {
     if (moved) type_roots();
 }
 
+// a key the call gives, or its low bits, those of a signed one too:
+// tickBitmap(int16)
+bool given_key(Value e) { return from_calldata(e.is(Op::SIGNEXTEND, 2) ? e[1] : e); }
+
 // a mapping's key that is bytes of the calldata: text(node, key)'s string
 bool calldata_bytes(Value key) {
     const simplify::EffectSummary& r = simplify::summary(key);
@@ -2047,7 +2077,7 @@ Analysis::Read Analysis::getter_path(std::optional<u32> t, std::span<const Step>
         loc = loc[0];
     }
     for (usize i = 0; i < keys.size(); ++i) {
-        if (!from_calldata(keys[i]) && !calldata_bytes(keys[i])) return Read{};
+        if (!given_key(keys[i]) && !calldata_bytes(keys[i])) return Read{};
         for (usize j = 0; j < i; ++j)
             if (keys[j] == keys[i]) return Read{};
     }
@@ -2188,7 +2218,7 @@ std::optional<Word256> Analysis::returned_struct(Value trace) {
         // member holds)
         bool own = true;
         for (const Step& s : p->steps)
-            own = own && (s.kind == Step::Kind::Data || (s.kind != Step::Kind::Blen && from_calldata(s.e)));
+            own = own && (s.kind == Step::Kind::Data || (s.kind != Step::Kind::Blen && given_key(s.e)));
         if (!own) continue;
         if (element && !(*element == *p)) return std::nullopt;
         element = p;
@@ -2273,23 +2303,26 @@ void Analysis::names() {
         // after the getter of one, accountAssets(user, i) before
         // getAssetsIn(user))
         if (ga->root) {
-            u32 parts = 0;
+            // (a list beside its length, getInstancesForAgentId(service, agent):
+            // one part)
+            SmallVec<Value, 8> words;
             bool nested = false, value = false;
             for (Value e : g->value.args()) {
-                const bool array = e.is(Op::ARR, 2);
+                const bool array = e.is(Op::ARR) && e.size() >= 2;  // (its data in one piece, or its bytes and the zeroes after them)
                 const Value w = storage_word(array ? e[0] : e);
                 if (w.nil()) continue;
-                ++parts;
+                if (std::find(words.begin(), words.end(), w) == words.end()) words.push_back(w);
                 std::optional<Path> p = place_of(w[2]);
                 if (!p) continue;
                 const auto rit = roots_.find(p->root);
-                value = p->root == ga->slot && rit != roots_.end() && w[0].is_small() &&
-                        getter_path(rit->second.type, p->steps, w[0].small_val(), w[1], array).of == Of::Element;
+                value = value || (p->root == ga->slot && rit != roots_.end() && w[0].is_small() &&
+                                  getter_path(rit->second.type, p->steps, w[0].small_val(), w[1], array).of == Of::Element);
                 if (!p->steps.empty() && p->steps.back().kind == Step::Kind::Blen) p->steps.pop_back();
                 for (usize i = 1; i + 1 < p->steps.size(); ++i)
                     nested = nested || (p->steps[i].kind == Step::Kind::Off && p->steps[i].e.is_int() &&
                                         p->steps[i - 1].kind == Step::Kind::Map);
             }
+            const usize parts = words.size();
             if (parts >= 2 ? !nested : value) name_root(ga->slot, name, parts >= 2 ? 1 : 2);
             continue;
         }
@@ -2302,12 +2335,14 @@ void Analysis::names() {
         // writes with computed values - a set's positions, a supply, an
         // owner, a time - is no read of it: its getter (contains, exists,
         // isOperation) names it not. A byte, or a word the code sets to
-        // constants only (a flag), is a truth value's own.
-        if (returned.is(Op::BOOL, 1) && !(a.size.is_small() && a.size.small_val() <= 8) &&
-            (rit == roots_.end() || std::ranges::any_of(rit->second.accs, [&](const RootAccess& r) {
-                 return r.written == Written::Yes && r.size == a.size && r.off == a.off;
-             })))
-            continue;
+        // constants only (a flag), is a truth value's own; r12: or one set to
+        // truth values, 0 or 1 (setBoolean(slot, value)), which `== 1` tells
+        // as well: Harvest's sell, pausedInvesting, in 74 contracts.
+        if (const bool one = returned.is(Op::EQ, 2); one || (returned.is(Op::BOOL, 1) && !(a.size.is_small() && a.size.small_val() <= 8)))
+            if (rit == roots_.end() || std::ranges::any_of(rit->second.accs, [&](const RootAccess& r) {
+                    return (one ? r.written != Written::No : r.written == Written::Yes) && !r.truth && r.size == a.size && r.off == a.off;
+                }))
+                continue;
         if (rit != roots_.end() && rit->second.fields && st->steps.empty()) {
             // (a field is bits known: not the bits of an access at a place
             // computed at runtime, a byte of the slot by an index)
@@ -2559,13 +2594,18 @@ Value Analysis::form(Value size, Value off, Value idx, bool write) {
 class FormRewrite final : public TraceMap {
 public:
     // form: the form of an access; range: the place a range of slots starts
-    // at, word: that of the whole word at an access' slot, NIL: its slot
+    // at, word: that of the whole word at an access' slot, NIL: its slot;
+    // place: the one a slot is (slot_place); text: what a word stored at a
+    // slot writes there, SET(SALL(place), bytes) (text_form)
     explicit FormRewrite(std::function<Value(Value, Value, Value, bool)> form, std::function<Value(Value)> range = {},
-                         std::function<Value(const Access&)> word = {})
-        : form_(std::move(form)), range_(std::move(range)), word_(std::move(word)) {}
+                         std::function<Value(const Access&)> word = {}, std::function<Value(Value)> place = {},
+                         std::function<Value(Value, Value)> text = {})
+        : form_(std::move(form)), range_(std::move(range)), word_(std::move(word)), place_(std::move(place)), text_(std::move(text)) {}
+    // marks: the traces to come have slots marked among their values, LOC(slot)
+    void marks(bool m) noexcept { marks_ = m; }
     Value exp(Value e) override {
         check_stack();
-        if (!e.is_expr() || !e.has_flags(F_STORAGE)) return e;
+        if (!e.is_expr() || !e.has_flags(u8(marks_ ? F_STORAGE | F_VAR : F_STORAGE))) return e;
         if (const Value* m = memo_.find(e)) return *m;
         Value r;
         if (e.is(Op::STORAGE, 3)) {
@@ -2573,21 +2613,18 @@ public:
             r = exp(f);
         } else if (e.is(Op::STORAGE_RANGE, 2)) {
             r = mk(Op::STORAGE_RANGE, first(e[0]), any(e[1]));
+        } else if (marks_ && e.is(Op::LOC, 1)) {
+            r = marked(e[0]);
         } else {
             r = children(e);
         }
         memo_.put(e, r);
         return r;
     }
-    // the line a SETVAR of a rewritten trace was
-    Value before(Value set) const noexcept {
-        const Value* l = before_.find(set);
-        return l ? *l : set;
-    }
     Value line(Value l) override {
-        if (l.is(Op::SETVAR, 2)) {
-            const Value r = operands(l);
-            if (r != l) before_.put(r, l);
+        if (marks_ && l.is(Op::SETVAR, 2) && l[1].is(Op::LOC, 1)) {
+            const Value r = mk(Op::SETVAR, l[0], marked(l[1][0]));
+            cx().pcs.inherit(r, l);
             return r;
         }
         if (l.is(Op::STORE_RANGE, 3)) {
@@ -2607,6 +2644,11 @@ public:
         }
         if (!l.is(Op::STORE, 4)) return operands(l);
         const Value size = l[0], off = l[1], idx = l[2], val = l[3];
+        if (const Value text = text_ && is_small(size, 256) && is_small(off, 0) ? text_(idx, val) : Value(); !text.nil()) {
+            const Value r = mk(Op::SET, children(text[0]), text[1]);
+            cx().pcs.inherit(r, l);
+            return r;
+        }
         Value target = form_(size, off, idx, true);
         Value r;
         if (!target.nil() && target.is(Op::ST, 3) && target[0].is_small() &&
@@ -2615,7 +2657,7 @@ public:
         } else {
             // bits at an offset computed at runtime: the whole word
             const Value at = word_ ? word_(Access{size, off, idx}) : Value();
-            const Value whole = st_form(256, at.nil() ? mk(Op::SR, idx.is(Op::LOC, 1) ? idx[0] : idx) : at, 256);
+            const Value whole = st_form(256, at.nil() ? raw_place(idx.is(Op::LOC, 1) ? idx[0] : idx) : at, 256);
             const Value ones = Word256{{~u64(0), ~u64(0), ~u64(0), ~u64(0)}}.to_value();
             const Value mask = alg::mask(size, small(0), off, ones);
             const Value merged = alg::bor(alg::band(whole, alg::bnot(mask)), alg::mask(size, small(0), off, val));
@@ -2627,13 +2669,23 @@ public:
 private:
     // where a range starts
     Value first(Value slot) {
-        const Value p = range_ ? range_(slot) : Value();
+        Value p = range_ ? range_(slot) : Value();
+        if (p.nil()) p = data_place(slot);
         return p.nil() ? any(slot) : children(p);
+    }
+    // a slot among the values: that of the place it is, stor3[_param1].slot;
+    // no place: the number
+    Value marked(Value slot) {
+        const Value p = place_ ? place_(slot) : Value();
+        return p.nil() ? any(slot) : mk(Op::SLOT_OF, children(p));
     }
     std::function<Value(Value, Value, Value, bool)> form_;
     std::function<Value(Value)> range_;
     std::function<Value(const Access&)> word_;
-    Memo<Value, Value> memo_, before_;
+    std::function<Value(Value)> place_;
+    std::function<Value(Value, Value)> text_;
+    bool marks_ = false;
+    Memo<Value, Value> memo_;
 };
 
 // SALL(SR(key)) -> SALL(loc), any depth (the tail of a bytes getter)
@@ -2655,11 +2707,14 @@ private:
     Memo<Value, Value> memo_;
 };
 
-Value Analysis::rewrite(Value trace) {
+// (marks: the trace has slots marked among its values)
+Value Analysis::rewrite(Value trace, bool marks) {
     if (!rewriter_)
         rewriter_ = std::make_unique<FormRewrite>(
             [this](Value size, Value off, Value idx, bool write) { return form(size, off, idx, write); },
-            [this](Value slot) { return range_place(slot); }, [this](const Access& a) { return word_place(a); });
+            [this](Value slot) { return range_place(slot); }, [this](const Access& a) { return word_place(a); },
+            [this](Value slot) { return slot_place(slot); }, [this](Value slot, Value word) { return text_form(slot, word); });
+    rewriter_->marks(marks);
     return rewriter_->trace(trace);
 }
 
@@ -2683,42 +2738,42 @@ Value Analysis::slot_place(Value slot) {
     return checker_->check_slot(*layout_, loc, slot) ? loc : Value();
 }
 
-// the SETVARs of a trace, each made what `set` gives for it
-class SetLines final : public TraceMap {
-public:
-    explicit SetLines(std::function<Value(Value)> set) : set_(std::move(set)) {}
+// SET(SALL(loc), bytes) for a number stored at the slot of a bytes or a
+// string, loc, that is one of 1 to 31 bytes as it is kept (short_bytes):
+// `name[all] = 'ostiumLP'`. loc is proven to be at the slot, the word is the
+// number bit for bit. NIL: another place, another number.
+Value Analysis::text_form(Value slot, Value word) {
+    const Value bytes = short_bytes(word);
+    std::optional<Path> p = bytes.nil() ? std::nullopt : place_of(slot);
+    if (!p) return Value();
+    p->steps.push_back(Step{Step::Kind::Blen, Value(), false});
+    const Value length = path_form(*p, 256, small(0));
+    if (!length.is(Op::ST, 3) || !length[1].is(Op::SBL, 1)) return Value();
+    const Value loc = length[1][0];
+    return checker_->check_slot(*layout_, loc, slot) ? mk(Op::SET, mk(Op::SALL, loc), bytes) : Value();
+}
 
-protected:
-    Value exp(Value e) override { return e; }
-    Value line(Value l) override {
-        if (!l.is(Op::SETVAR, 2)) return operands(l);
-        const Value r = set_(l);
-        if (r != l) cx().pcs.inherit(r, l);
-        return r;
-    }
-
-private:
-    std::function<Value(Value)> set_;
-};
-
-// A rewritten trace whose raw accesses take their slots from variables,
-// `stor[_24].field_160`: what such a variable is set to, where it is the slot
-// of a place, as that - `_24 = stor3[_param1].slot`, and stor4's on the other
-// path: a storage pointer of the source, which mapping it is of and the key.
-// A number is one where it is the slot of a variable each time the variable is
-// set, and nothing is added to it (`_2 = 65`, stor[_2][user]); else it may
-// be an index.
-Value Analysis::slots_named(Value trace) {
+// A function's rewritten trace whose raw accesses take their slots from
+// variables, `stor[_24].field_160`: what such a variable is set to - or one it
+// is a copy of -, where it is the slot of a place, as that - `_24 =
+// stor3[_param1].slot`, and stor4's on the other path: a storage pointer of
+// the source, which mapping it is of and the key. A number is one where it is
+// the slot of a variable each time the variable is set, and nothing is added
+// to it (`_2 = 65`, stor[_2][user]); else it may be an index.
+Value Analysis::slots_named(Value trace, usize fn) {
     if (!trace.has_flags(F_VAR)) return trace;
     struct Pointer {
         Value name;
-        bool counted_from = false, numbers = false, others = false, all_slots = true;
+        bool index = false;  // something is added to it, another takes its value
     };
     std::vector<Pointer> pointers;
-    auto of = [&](Value name) -> Pointer* {
+    auto add = [&](Value name, bool index) {
         for (Pointer& p : pointers)
-            if (p.name == name) return &p;
-        return nullptr;
+            if (p.name == name) {
+                p.index = p.index || index;
+                return;
+            }
+        pointers.push_back(Pointer{name, index});
     };
     MemoSet<Value> seen;
     auto find = [&](auto&& self, Value v) -> void {
@@ -2727,34 +2782,29 @@ Value Analysis::slots_named(Value trace) {
         poll();
         if (v.is(Op::SR, 1)) {
             const bool sum = v[0].is(Op::ADD, 2) && v[0][0].is_int();
-            Value x = sum ? v[0][1] : v[0];
-            if (x.is_name()) {
-                if (const Value held = held_.variable(x); !held.nil()) x = held;
-                if (!of(x)) pointers.push_back(Pointer{x});
-                if (sum) of(x)->counted_from = true;
-            }
+            const Value x = sum ? v[0][1] : v[0];
+            if (const Value held = held_.variable(x); !held.nil()) add(held, sum);
+            else if (is_var(x)) add(x, sum);
         }
         for (Value c : v.children()) self(self, c);
     };
     find(find, trace);
     if (pointers.empty()) return trace;
-    auto each = [&](Value l) {
-        if (Pointer* p = of(l[0])) {
-            const Value x = rewriter_->before(l)[1];
-            (x.is_int() ? p->numbers : p->others) = true;
-            if (x.is_int() && slot_place(x).nil()) p->all_slots = false;
-        }
-        return l;
-    };
-    SetLines(each).trace(trace);
-    return SetLines([&](Value l) {
-               const Pointer* p = of(l[0]);
-               if (!p) return l;
-               const Value x = rewriter_->before(l)[1];
-               if (x.is_name() || (x.is_int() && (p->counted_from || p->others || !p->all_slots))) return l;
-               const Value loc = slot_place(x);
-               return loc.nil() ? l : mk(Op::SETVAR, l[0], rewriter_->exp(mk(Op::SLOT_OF, loc)));
-           }).trace(trace);
+    const VarValues& values = known(u32(fn)).values;
+    MemoSet<Value> slots, numbers;
+    for (usize i = 0; i < pointers.size(); ++i) {
+        const Pointer p = pointers[i];
+        const std::vector<Value>* set = values.find(p.name);
+        if (!set) continue;
+        slots.add(p.name);
+        for (Value x : *set)
+            if (is_var(x)) add(x, true);
+        if (!p.index && std::ranges::all_of(*set, [&](Value x) { return x.is_int() && !slot_place(x).nil(); })) numbers.add(p.name);
+    }
+    // (each marked where it is set, by what its own variables hold there)
+    const MemoSet<Value> raw = memory_slots(fns_[fn].trace);
+    const Value marked = held_.marked(fns_[fn].trace, slots, numbers, &raw);
+    return marked == fns_[fn].trace ? trace : rewrite(marked, true);
 }
 
 // python Storage.getter_trace: a bytes getter's trace, `return name[all]`
@@ -2784,9 +2834,12 @@ std::shared_ptr<StorageLayout> Analysis::run() {
     checker_ = std::make_unique<Checker>(&held_);
     for (usize fi = 0; fi < fns_.size(); ++fi) {
         check_deadline(deadline);
+        Fn& f = fns_[fi];
+        const u32 tags = held_.count();
         const Value g = getter_trace(fi);
-        fns_[fi].trace = held_.untagged(slots_named(g.nil() ? rewrite(fns_[fi].trace) : g));
-        if (fns_[fi].tag0 != fns_[fi].tag1) fns_[fi].trace = held_.without_unread(fns_[fi].trace, fns_[fi].tag0, fns_[fi].tag1);
+        f.trace = held_.untagged(g.nil() ? slots_named(rewrite(f.trace, f.marks), fi) : g);
+        if (f.tag0 != f.tag1) f.trace = held_.without_unread(f.trace, f.tag0, f.tag1);
+        if (tags != held_.count()) f.trace = held_.without_unread(f.trace, tags, held_.count());
     }
     return layout_;
 }
@@ -2839,7 +2892,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
     for (Fn& f : fns) f.trace = name_ends(join_lengths(f.trace));
     check_deadline(opts.deadline_ns);
     // (a variable of slots no place stands for where it is read: its key's)
-    for (Fn& f : fns) f.trace = carry_keys(f.trace);
+    for (Fn& f : fns) f.trace = carry_keys(f.trace, &f.marks);
     check_deadline(opts.deadline_ns);
     std::vector<Value> traces;
     for (const Fn& f : fns) traces.push_back(f.trace);
@@ -2849,7 +2902,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
         fns[i].tag0 = held.count();
         // (a slot hashed with bytes of the memory, read by several lines: as it is)
         const MemoSet<Value> raw = memory_slots(fns[i].trace);
-        traces[i] = fns[i].trace = held.tagged(fns[i].trace, &raw);
+        traces[i] = fns[i].trace = held.tagged(fns[i].trace, &raw, fns[i].marks);
         fns[i].tag1 = held.count();
     }
     check_deadline(opts.deadline_ns);
@@ -2875,6 +2928,7 @@ std::shared_ptr<const StorageLayout> analyse(std::span<FunctionInfo> functions, 
         for (usize i = 0; i < fns.size(); ++i) traces[i] = fns[i].trace;
         u32 next = std::max(next_name(traces), held.tag(held.count()).name_id());
         for (Fn& f : fns) f.trace = split_words(f.trace, rg, next);
+        held.past(next);
     }
     check_deadline(opts.deadline_ns);
     Parser parser(orders, &own, &held, &seeded);

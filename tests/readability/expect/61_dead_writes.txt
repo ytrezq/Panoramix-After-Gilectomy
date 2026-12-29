@@ -93,9 +93,11 @@ c00932 unknowna648bd4b lacks EtherFiAdmin: protocol fees exceed 20% total reward
 c00932 unknowna648bd4b lacks EtherFiAdmin: report is too fresh
 
 # The version of an EIP-712 domain, '1', copied from memory to storage: the store of its bytes is what the
-# text shows, `stor104.field_248 = 49` (0x31, the character) above `uint8(stor104) = 2` (twice its length).
-c00086 init lacks '1'
-c00991 init lacks '1'
+# text shows, `stor104.field_248 = 49` (0x31, the character) above `uint8(stor104) = 2` (twice its length) -
+# that is the string stored whole (r12 package 8).
+c00086 init has ^stor104\[all\] = '1'$
+c00991 init has ^stor104\[all\] = '1'$
+c00086 init lacks mem\[.*'1'
 
 # ENS's TestBytesUtils: `compare('xax', 1, 1, 'xxbxx', 2, 1)`, a byte of each string, both constants: the
 # test is decided, its message is in no text; the loops after it read the strings after this one.

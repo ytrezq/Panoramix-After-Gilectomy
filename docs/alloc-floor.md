@@ -682,6 +682,9 @@ floor alone; these rules keep it.
 
 ## The least values of a function (round 12)
 
+(Switched off for now, `RunFlags::least_values`: what they read is more than
+what they lose, but they lose something - see there.)
+
 A floor is a fact of a path. Each line makes it, keeps it or loses it, and
 what is lost at one line is lost to every line after it: a join of two arms
 that allocated by lengths of their own, a loop that moves the word by an

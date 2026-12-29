@@ -249,14 +249,14 @@ TEST_CASE("r5 forms: a zero test of a negated sum on the sum")
     CHECK(L("{(if (add (mul -1 tmp1) (mul -1 tmp2)) {(return (sized 32 1))} {(return (sized 32 2))})}")
               .starts_with("  if _1 + _2:\n"));
     CHECK(L("{(require (iszero (add (mul -1 tmp1) (mul -1 tmp2))))}") == "  require not _1 + _2\n");
-    CHECK(L("{(require (add 1 (mul -1 tmp1) tmp2))}") == "  require _1 - _2 - 1\n");
+    // (r12) a difference tested is a comparison
+    CHECK(L("{(require (add 1 (mul -1 tmp1) tmp2))}") == "  require _1 != _2 + 1\n");
     CHECK(L("{(require (mul -1 tmp1))}") == "  require _1\n");
     // a value, not a truth: as it is; an operand of an and (a divisor's
     // test, `y / (-a - b) and -a - b`): as the divisor
     CHECK(E("(add (mul -1 tmp1) (mul -1 tmp2))") == "-_1 - _2");
     CHECK(L("{(require (land tmp3 (add (mul -1 tmp1) (mul -1 tmp2))))}") == "  require _3 and -_1 - _2\n");
-    // a first term not negative: as it is
-    CHECK(L("{(require (add tmp1 (mul -1 tmp2)))}") == "  require _1 - _2\n");
+    CHECK(L("{(require (add tmp1 (mul -1 tmp2)))}") == "  require _1 != _2\n");
 }
 
 TEST_CASE("r5 forms: a selector written under the word after it - the selector, then the word")

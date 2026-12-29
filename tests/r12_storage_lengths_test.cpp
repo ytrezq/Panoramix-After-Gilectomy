@@ -6,6 +6,7 @@
 // run by the trace machine, raw and rewritten; the near misses stay.
 #include "r12_storage_util.hpp"
 
+#include "storage/internal.hpp"
 #include "storage/lengths.hpp"
 
 using namespace pan;
@@ -84,16 +85,48 @@ TEST_CASE("r12 storage lengths: no other two arms - they stay, and the slot writ
     INFO(storage_text(*a.layout), text(a, 1));
     CHECK(storage_text(*a.layout) == "def storage:\n  stor6 is bytes at storage 6\n\n");
     same_runs(a);
-    // a number put there, a short string: twice its length, zeroes, its text, the split's three stores - one word where another line
-    // writes the slot whole (c00994's 'ostiumLP', 48 lines in 24 texts of a bit and a number moved by it: expect/68_storage.txt)
+    // (the split of a number put there that is no string's: its word, where another line writes the slot whole)
     const Analysed b = analyse({
         fn(0x01010101, "{" + arms(c, l, s) + checked("6") + "}"),
-        fn(0x02020202, "{(store 8 0 6 16) (store 184 8 6 0) (store 64 192 6 0x6f737469756d4c50) (stop)}"),
+        fn(0x02020202, "{(store 8 0 6 17) (store 184 8 6 0) (store 64 192 6 0x6f737469756d4c50) (stop)}"),
         fn(0x03030303, "{(store 256 0 6 0) (stop)}"),
     });
     INFO(text(b, 1), text(b, 2));
-    CHECK(text(b, 1) == "  stor6 = 0x6f737469756d4c50000000000000000000000000000000000000000000000010  # 'ostiumLP'\n");
+    CHECK(text(b, 1).starts_with("  stor6 = 0x6f737469756d4c50000000000000000000000000000000000000000000000011"));
     CHECK(text(b, 2) == "  stor6 = 0\n");
     CHECK(storage_text(*b.layout) == "def storage:\n  stor6 is bytes at storage 6\n\n");
     same_runs(b);
+}
+
+TEST_CASE("r12 storage lengths: a short string put in a string - its text, in one line") {
+    Fixture f;
+    // c00994's initialize: `_name = "ostiumLP"`, the word of it and of twice its length taken apart by the split (48 lines in 24 texts)
+    auto decoded = [](const std::string& slot) { return arms(read(1, 0, slot), read(255, 1, slot), read(7, 1, slot)); };
+    const std::string word = "0x6f737469756d4c50000000000000000000000000000000000000000000000010";
+    const Analysed a = analyse({
+        fn(0x01010101, "{" + decoded("6") + checked("6") + "}"),
+        fn(0x02020202, "{(store 8 0 6 16) (store 184 8 6 0) (store 64 192 6 0x6f737469756d4c50) (stop)}"),
+        // a member of a mapping's struct, whole; bytes that are no text
+        fn(0x03030303, "{" + decoded(kName) + " (store 256 0 " + kName + " " + word + ") (stop)}"),
+        fn(0x04040404, "{(store 256 0 6 0x0102000000000000000000000000000000000000000000000000000000000004) (stop)}"),
+        fn(0x05050505, "{(return (data (sized 32 (storage 256 0 (sha3 (sized 32 " + kName + ")))) (sized 32 (storage 256 0 (sha3 (sized 32 param0)"
+                       " (sized 32 5))))))}"),
+        // (31 bytes, the most; a number at a slot that is no string's)
+        fn(0x06060606, "{(store 256 0 6 0x616161616161616161616161616161616161616161616161616161616161613e) (stop)}"),
+        fn(0x07070707, "{(store 256 0 8 " + word + ") (stop)}"),
+    });
+    INFO(text(a, 1), text(a, 2), text(a, 3), text(a, 5), text(a, 6), storage_text(*a.layout));
+    CHECK(text(a, 1) == "  stor6[all] = 'ostiumLP'\n");
+    CHECK(text(a, 2).find("  stor5[_param1].field_1280[all] = 'ostiumLP'\n") != std::string::npos);
+    CHECK(text(a, 3) == "  stor6[all] = Bytes(2, 0x0102)\n");
+    CHECK(text(a, 5) == "  stor6[all] = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n");
+    CHECK(text(a, 6).find("[all]") == std::string::npos);
+    same_runs(a);
+    using storage::detail::short_bytes;
+    CHECK(short_bytes(V(word)) == V("(sized 8 0x6f737469756d4c50)"));
+    for (const char* w : {"0", "16", "0x6f737469756d4c50000000000000000000000000000000000000000000000011",
+                          "0x6f737469756d4c50000000000000000000000000000000000000000000000110",
+                          "0x6f737469756d4c5000000000000000000000000000000000000000000000000e",
+                          "0x6161616161616161616161616161616161616161616161616161616161616140"})
+        CHECK(short_bytes(V(w)).nil() == (std::string(w) != "16"));
 }

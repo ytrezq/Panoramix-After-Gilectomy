@@ -1054,8 +1054,19 @@ std::optional<Getter> getter_of_return(Value ret)
     const Value v = word(ret[0]);
     if (v.is(Op::BOOL, 1) && v[0].is(Op::STORAGE, 3))
         return Getter{Getter::Kind::Read, v[0], v, 0};
+    // (r12: a truth value kept as a number, `getUint256(slot) == 1`)
+    if (v.is(Op::EQ, 2))
+        for (const u32 k : {0u, 1u})
+            if (v[k] == Value::small(1) && v[1 - k].is(Op::STORAGE, 3))
+                return Getter{Getter::Kind::Read, v[1 - k], v, 0};
     if (v.is(Op::MASK_SHL, 4) && v[3].is(Op::STORAGE, 3))
         return Getter{Getter::Kind::Read, v[3], v, 0};
+    // (r12: a signed value of fewer bits, `int24 public tickLower`)
+    if (v.is(Op::SIGNEXTEND, 2)) {
+        const Value x = v[1].is(Op::MASK_SHL, 4) ? v[1][3] : v[1];
+        if (x.is(Op::STORAGE, 3))
+            return Getter{Getter::Kind::Read, x, v, 0};
+    }
     // (a read moved left: the algebra's 2^k * x)
     if (v.is(Op::MUL, 2) && v[1].is(Op::STORAGE, 3) && v[0].is_int()) {
         const EvmInt k(v[0]);

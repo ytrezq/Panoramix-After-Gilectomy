@@ -58,6 +58,7 @@ constexpr usize kMaxTerms = 8;         // a longer sum is named whole only
 constexpr i64 kSaves = 40;             // the characters a name must save
 constexpr i64 kSavesLong = 12;         // one read twice by a long line: a step of a computation, each written with the one before
 constexpr i64 kSavesMemory = 12;       // one for a word of memory: each `mem[752 len 16]` gone is worth more than its characters
+constexpr i64 kSavesCall = 0;          // one for a call that keeps a choice from being written as one
 constexpr u32 kLongLine = 120;         // the characters of such a line
 constexpr u32 kPageLine = 240;         // of one no reader sees whole
 constexpr u32 kLeast = 12;             // the width of the shortest expression named
@@ -89,6 +90,7 @@ public:
             blocks_.clear();
             taken_.clear();
             named_ = 0;
+            last_ = round + 1 == kRounds;
             weigh(trace);
             block(trace);
             if (steps_ > kMaxSteps)
@@ -98,8 +100,11 @@ public:
             const Value next = walk(trace, env, defined, 1);
             if (steps_ > kMaxSteps)
                 break;
+            // (until a walk changes nothing: a variable read as another's name
+            // makes what the next line sets the word a third one holds, and so on)
+            const bool same = next == trace;
             trace = next;
-            if (named_ == 0)
+            if (named_ == 0 && same)
                 break;
         }
         // (nothing named: the ast as it was, but for a test that is shorter as a product's)
@@ -497,7 +502,7 @@ private:
             case Op::MUL:
                 // (`x if c else 0`: a value like another, x no number)
                 if (std::any_of(e.begin(), e.end(), [](Value a) { return a.is(Op::XOR); }) ||
-                    (std::any_of(e.begin(), e.end(), truth) && !(e.size() == 2 && truth(e[0]) != truth(e[1]) && !e[0].is_int() && !e[1].is_int())))
+                    (std::any_of(e.begin(), e.end(), truth) && flag_of(e).nil()))
                     return false;
                 // (-x: x is what says it)
                 if (e.size() == 2 && small_in(e[0], -1, -1))
@@ -603,6 +608,37 @@ private:
             default:
                 return false;
         }
+    }
+    // the product e's one truth value, NIL where it has none, more, or only
+    // numbers besides
+    static Value flag_of(Value e) noexcept
+    {
+        if (!e.is(Op::MUL))
+            return Value();
+        Value c;
+        bool words = false;
+        for (const Value f : e.args()) {
+            if (!truth(f)) {
+                words = words || !f.is_int();
+                continue;
+            }
+            if (!c.nil())
+                return Value();
+            c = f;
+        }
+        return words ? c : Value();
+    }
+    // c is a factor of the term t
+    static bool by(Value t, Value c) { return t == c || (t.is(Op::MUL) && std::find(t.begin(), t.end(), c) != t.end()); }
+    // e is x * c, c a truth value: a product, or a sum the algebra spread c over
+    static bool by_flag(Value e)
+    {
+        if (!e.is(Op::ADD) || e.size() > kMaxTerms)
+            return !flag_of(e).nil();
+        return std::any_of(e.begin(), e.end(), [&](Value t) {
+            const Value c = flag_of(t);
+            return !c.nil() && std::all_of(e.begin(), e.end(), [&](Value u) { return by(u, c); });
+        });
     }
     // e: a value that is the same wherever it is evaluated while nothing
     // changes what it reads (Pure), one that may fail besides (Calls: it
@@ -771,7 +807,7 @@ private:
         return at && (b.is(Op::MEM) || b.is(Op::RETURNDATA_BYTES) || b.is(Op::CALLDATA_BYTES) || b.is(Op::CODE_BYTES)) ? at : 0;
     }
     // operand k of v is the place a line writes (its keys read, not itself)
-    static bool place_operand(Value v, u32 k) noexcept { return k == 0 && v.is(Op::SET, 2) && v[0].is(Op::ST, 3); }
+    static bool place_operand(Value v, u32 k) noexcept { return k == 0 && v.is(Op::SET, 2) && (v[0].is(Op::ST, 3) || v[0].is(Op::SALL, 1)); }
     // e stands where a word is read (not the bytes of a hash, a write)
     static bool bytes_at(Value v, u32 k) noexcept
     {
@@ -867,10 +903,12 @@ private:
         for (const auto& [raw, n] : all)
             if (n >= 2) {
                 const Value e = known_.find(raw)->second;
-                if (saves(e, n, 0, true) >= kSavesLong)
+                if (saves(e, n, 0, true) >= least_of_arm(e))
                     worth_.insert(raw);
             }
     }
+    // what a name for e must save at the least, in an arm (kSavesLong elsewhere)
+    i64 least_of_arm(Value e) { return arms_.contains(e.raw()) && kind(e) == Kind::Calls ? kSavesCall : kSavesLong; }
     // the characters a name for e read n times saves, its line depth levels
     // deep (page: a line of kPageLine has it twice: one operation of named
     // words is named too - `uint128(claimData[_id].field_1024 + 1)` six times
@@ -917,6 +955,71 @@ private:
             }
         }
     }
+    // `x * c`, c a truth value, is written `x if c else 0` by itself only: in a
+    // sum, a length it stays the product. Its name is worth more than its
+    // characters, set to the choice - and where it holds a SafeMath call, that
+    // keeps it a product anywhere (the choice would skip the call), the call's.
+    void flagged(Value v)
+    {
+        if (kind(v) != Kind::Calls) {
+            arms_.insert(v.raw());
+            return;
+        }
+        const auto calls = [&](auto&& self, Value e) -> void {
+            if (e.is(Op::SAFEMATH)) {
+                arms_.insert(e.raw());
+                return;
+            }
+            if (!(e.is_expr() || e.is_list()) || kind(e) != Kind::Calls)
+                return;
+            check_stack();
+            for (const Value a : e.args())
+                self(self, a);
+        };
+        calls(calls, v);
+    }
+    // what a flag multiplies in e, a length made of a difference (the rest of it
+    // stays as it is), as `put` writes it: `-_49 + x * c - 32`
+    template <class F>
+    static Value flagged_in(Value e, F&& put)
+    {
+        if (by_flag(e))
+            return put(e);
+        if (!e.is(Op::ADD) && !e.is(Op::MUL) && !e.is(Op::DIV, 2) && !e.is(Op::MASK_SHL, 4))
+            return e;
+        check_stack();
+        SmallVec<Value, 8> ops, flags;
+        for (const Value a : e.args())
+            ops.push_back(a);
+        bool changed = false;
+        for (usize i = 0; i < ops.size(); ++i) {
+            const Value c = e.is(Op::ADD) ? flag_of(ops[i]) : Value();
+            if (c.nil()) {
+                const Value n = flagged_in(ops[i], put);
+                changed |= n != ops[i];
+                ops[i] = n;
+                continue;
+            }
+            if (std::find(flags.begin(), flags.end(), c) != flags.end())
+                continue;
+            flags.push_back(c);
+            SmallVec<Value, 8> its, rest;
+            for (usize k = i; k < ops.size(); ++k)
+                if (by(ops[k], c))
+                    its.push_back(ops[k]);
+            const Value p = its.size() == 1 ? its[0] : mk(Op::ADD, its.span()), n = put(p);
+            if (n == p)
+                continue;
+            for (usize k = 0; k < ops.size(); ++k)
+                if (k == i)
+                    rest.push_back(n);
+                else if (k < i || !by(ops[k], c))
+                    rest.push_back(ops[k]);
+            ops = rest;
+            changed = true;
+        }
+        return !changed ? e : ops.size() == 1 ? ops[0] : mk_like(e, ops.span());
+    }
     // the eligible expressions of v (at: bytes stand there), each as many
     // times as it prints
     void count(Value v, bool at_bytes, Counts& c, bool place = false)
@@ -940,6 +1043,8 @@ private:
         }
         if (v.is(Op::XOR, 2))
             unchosen(v);
+        else if (by_flag(v))
+            flagged(v);
         if (glued) {
             for (const Value a : v.args()) {
                 const u32 at = moved_bytes(a);
@@ -952,7 +1057,12 @@ private:
                 add(c, v[k]);
             else if (v.is_expr() && slot_operand(v, k))
                 count_slot(v[k], c);
-            else if (!block_at(v, k) && (v.is_list() || (word_operand(v, k) && !difference(v, k))))
+            else if (v.is_expr() && difference(v, k))
+                (void)flagged_in(v[k], [&](Value e) {
+                    count(e, false, c);
+                    return e;
+                });
+            else if (!block_at(v, k) && (v.is_list() || word_operand(v, k)))
                 count(place_operand(v, k) ? v[k][1] : v[k], v.is_expr() && bytes_at(v, k), c, v.is_expr() && offset(v, k));
     }
     // The number of a storage slot, `stor[(owner << 96) + 32 * n + 64]`: what says
@@ -1144,10 +1254,11 @@ private:
     // ---- the names set, read (forward) ------------------------------------------------------
 
     // An expression this round gave a name to, with all its parts. The round
-    // names nothing of them, nor what holds it, where the name is read: the
-    // counts there are the next round's. Where it isn't - another arm of the if,
-    // past a write that ends it - they are as counted, and the same expression
-    // gets a name again (c00778's exponentiations, forty in one function).
+    // names nothing of them, nor what holds it (nor the parts of that), where
+    // the name is read: the counts there are the next round's. Where it isn't -
+    // another arm of the if, past a write that ends it - they are as counted,
+    // and the same expression gets a name again (c00778's exponentiations,
+    // forty in one function).
     struct Taken {
         Value e;
         std::unordered_set<u64> parts;
@@ -1433,7 +1544,9 @@ private:
                         n = p;
                 } else if (v.is_expr() && slot_operand(v, k)) {
                     n = read_slot(c, env, memo);
-                } else if (!block_at(v, k) && (v.is_list() || (word_operand(v, k) && !difference(v, k)))) {
+                } else if (v.is_expr() && difference(v, k)) {
+                    n = flagged_in(c, [&](Value e) { return read(e, false, env, memo); });
+                } else if (!block_at(v, k) && (v.is_list() || word_operand(v, k))) {
                     n = read(c, v.is_expr() && bytes_at(v, k), env, memo, v.is_expr() && offset(v, k));
                     // (a test the printer has a form for, `mem[a len 4] ==
                     // mem[b len 4]`: not with a name in it that prints it longer)
@@ -1475,9 +1588,11 @@ private:
             bool calls_set = false;
             if (it != blocks_.end()) {
                 std::vector<std::pair<i64, Value>> pays;
+                // (those that hold what this walk gave a name to: the next one's)
+                std::vector<std::pair<i64, Value>> waits;
                 for (const Candidate& k : it->second.lines[i]) {
                     // (a variable that holds it, or is set to it here, is its name)
-                    if (blocked(k.e, env) || (l.is(Op::SETVAR, 2) && same(l[1], k.e)) || !all_set(k.e, defined) ||
+                    if (part_of_taken(k.e, env) || (l.is(Op::SETVAR, 2) && same(l[1], k.e)) || !all_set(k.e, defined) ||
                         std::any_of(env.begin(), env.end(), [&](const Active& a) { return same(a.e, k.e); }))
                         continue;
                     if (kind(k.e) == Kind::Calls && !(k.here && first_to_fail(l, k.e)))
@@ -1485,13 +1600,22 @@ private:
                     // (an arm: however deep it stands, the line its name takes is worth it)
                     if (const i64 s = saves(k.e, k.reads, depth, k.own >= 2 && page_line(l));
                         s >= (k.e.is(Op::MEM) ? kSavesMemory : kSaves) || (s >= kSavesLong && k.own >= 2 && long_line(l)) ||
-                        (arms_.contains(k.e.raw()) && saves(k.e, k.reads, 0) >= kSavesLong))
-                        pays.emplace_back(s, k.e);
+                        (arms_.contains(k.e.raw()) && saves(k.e, k.reads, 0) >= least_of_arm(k.e)))
+                        (holds_taken(k.e, env) ? waits : pays).emplace_back(s, k.e);
                 }
                 std::stable_sort(pays.begin(), pays.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
                 for (const auto& [gain, e] : pays) {
                     // (one that may fail: the first of them set first)
-                    if (blocked(e, env) || (kind(e) == Kind::Calls && calls_set))
+                    if (part_of_taken(e, env) || (kind(e) == Kind::Calls && calls_set))
+                        continue;
+                    if (holds_taken(e, env)) {
+                        waits.emplace_back(gain, e);
+                        continue;
+                    }
+                    // (a part of one that waits, and is worth more, waits with it: named
+                    // now it would break the sum - c00638's `_param3 + _4 + _3 + 36`, each
+                    // place of a tuple's members, for `_159 + 36`)
+                    if (!last_ && std::any_of(waits.begin(), waits.end(), [&](const auto& w) { return w.first > gain && (reads(w.second, e) || overlaps(w.second, e)); }))
                         continue;
                     calls_set = calls_set || kind(e) == Kind::Calls;
                     // (its own parts named before it read so in it)
@@ -1725,11 +1849,13 @@ private:
         return t;
     }
     // env: the names read where e would get its own
-    bool blocked(Value e, const std::vector<Active>& env)
+    static bool part_of_taken(Value e, const std::vector<Active>& env)
     {
-        return std::any_of(env.begin(), env.end(), [&](const Active& a) {
-            return a.taken && (a.taken->parts.contains(e.raw()) || reads(e, a.taken->e) || overlaps(e, a.taken->e));
-        });
+        return std::any_of(env.begin(), env.end(), [&](const Active& a) { return a.taken && a.taken->parts.contains(e.raw()); });
+    }
+    bool holds_taken(Value e, const std::vector<Active>& env)
+    {
+        return std::any_of(env.begin(), env.end(), [&](const Active& a) { return a.taken && (reads(e, a.taken->e) || overlaps(e, a.taken->e)); });
     }
     // e holds x, or a sum with its terms, whichever way round
     bool reads(Value e, Value x)
@@ -1783,7 +1909,7 @@ private:
     std::unordered_map<u64, Written> written_;
     std::unordered_map<u64, Value> known_;
     std::unordered_set<u64> worth_;
-    std::unordered_set<u64> arms_;  // (unchosen's)
+    std::unordered_set<u64> arms_;  // (unchosen's, flagged's: worth a name whatever the characters)
     Memo<Value, u8> kinds_, said_;
     Memo<Value, Value> spelled_, opposites_;
     struct Upright {
@@ -1801,6 +1927,7 @@ private:
     u32 next_ = 1, named_ = 0;
     usize steps_ = 0;
     bool reads_msize_ = false, jumped_to_ = false, weighing_ = false;
+    bool last_ = false;     // (no walk after this one)
     bool shorter_ = false;  // (a test's sum is written as its product)
 };
 

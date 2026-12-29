@@ -124,6 +124,13 @@ struct RunFlags {
     // (r12) - and read words at places that are no constant back from copies of
     // the calldata, as the calldata's: the names they had (vars.cpp element_cd)
     bool copied_words = false;
+    // (r12) the least values of a trace (bounds.hpp) are asked for. Switched off
+    // for now: asked from the first round on they read a tenth of the references
+    // to memory the floors leave, and take something from 35 functions of 1,309
+    // texts - a call's name whose 4 bytes are at a place that is a long sum by
+    // then, a power's loop, a text's word -, which the rounds read without them.
+    // On again once they lose nothing; their tests turn them on.
+    bool least_values = false;
 };
 RunFlags& run_flags();
 // the floors where the trace starts (floor.hpp; in the pass's FloorScope):

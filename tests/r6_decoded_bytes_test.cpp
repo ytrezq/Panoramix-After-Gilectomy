@@ -262,8 +262,8 @@ TEST_CASE("r6 decoded bytes: not without the checks; past another call too") {
 TEST_CASE("r6 decoded bytes: only the word a RETURN ends with, only from the writes of its path") {
     Fixture fx;
     // a log of the copied bytes, and of their first word, before the
-    // return: the word's read stays memory (r12: the bytes copied are read
-    // whole where they are - the copy one write, told from the others)
+    // return: the bytes are the call's (r12: the line that copies them says
+    // so), the word stays memory (the return's word only)
     const std::string logs = "(log1 (mem (range (add 1152 " + kCeilRds + ") tmp22)) 7) "
                              "(log1 (mem (range (add 1152 " + kCeilRds + ") 32)) 8) ";
     Value u = mems(decoding(kCheckN, logs));

@@ -195,31 +195,37 @@ u32 element_struct(Types& T, u32 t, u64 stride) {
 
 u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
     check_stack();
-    // packed values: all the elements' accesses at bits of their slot
+    // packed values: all the elements' accesses at bits of their slot. An
+    // element accessed at an offset computed at runtime is at its index i's
+    // (i % per) * width in the slot i / per, or all of them are read as so many
+    // values packed: nothing else is that, their width is the elements'
     std::optional<i64> width;
-    bool one_width = true;
+    bool one_width = true, runtime = false;
     for (const RootAccess& a : elems) {
         const auto [e, rest] = element_offset(a.steps);
         const auto size = small_of(a.size);
-        if (rest.empty() && size && *size >= 8 && *size < 256 && !packed(e, a.off, a.size).nil()) {
-            if (width && *width != *size) one_width = false;
-            width = *size;
+        if (!rest.empty() || !size || *size < 8 || *size >= 256 || packed(e, a.off, a.size).nil()) continue;
+        const bool sure = !a.off.is_int() || a.packed;
+        if (sure && !runtime) {
+            runtime = one_width = true;
+            width = size;
+        } else if (sure == runtime) {
+            one_width = one_width && (!width || *width == *size);
+            width = size;
         }
     }
     if (width && one_width) {
         // (the whole words of the elements' slots - a copy of the array, a
-        // store no split made an element's - are no element's: raw; when
-        // an element is accessed at an offset computed at runtime, its index
-        // i's (i % per) * width at the slot i / per - nothing else is that;
-        // so many bits at an offset computed otherwise are one of them, raw)
-        bool all = true, words = false, runtime = false;
+        // store no split made an element's -, several of them side by side
+        // cleared at once, are no element's: a word's, or raw; so many bits at
+        // an offset computed otherwise are one of them, raw)
+        bool all = true, words = false;
         for (const RootAccess& a : elems) {
             const auto [e, rest] = element_offset(a.steps);
-            if (rest.empty() && !packed(e, a.off, a.size).nil()) {
-                runtime = runtime || !a.off.is_int();
-                continue;
-            }
-            if (rest.empty() && ((is_small(a.size, 256) && is_small(a.off, 0)) || (is_small(a.size, *width) && !a.off.is_int()))) {
+            const auto size = small_of(a.size), off = small_of(a.off);
+            if (rest.empty() && size == width && !packed(e, a.off, a.size).nil()) continue;
+            const bool several = size && off && *size > 0 && *off >= 0 && *size % *width == 0 && *off % *width == 0 && *size + *off <= 256;
+            if (rest.empty() && (several || (size == width && !a.off.is_int()))) {
                 words = true;
                 continue;
             }
@@ -257,6 +263,9 @@ u32 array_type(Types& T, std::span<const RootAccess> elems, u64& stride_out) {
         r.off = a.off;
         r.written = a.written;
         r.weight = a.weight;
+        r.packed = a.packed;
+        r.computed = a.computed;
+        r.truth = a.truth;
         inner.push_back(std::move(r));
     }
     u32 t = type_of(T, inner);
@@ -371,6 +380,9 @@ u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs) {
                     r.off = a.off;
                     r.written = a.written;
                     r.weight = a.weight;
+                    r.packed = a.packed;
+                    r.computed = a.computed;
+                    r.truth = a.truth;
                     inner.push_back(std::move(r));
                 }
             return T.mapping(type_of(T, inner), slot_first > 0);
@@ -400,6 +412,9 @@ u32 type_as(Types& T, K kind, bool bytes, std::span<const RootAccess> accs) {
                     r.off = a.off;
                     r.written = a.written;
                     r.weight = a.weight;
+                    r.packed = a.packed;
+                    r.computed = a.computed;
+                    r.truth = a.truth;
                     elems.push_back(std::move(r));
                 }
             u64 stride = 1;
@@ -473,23 +488,32 @@ std::vector<std::pair<i64, i64>> uncovered(std::span<const std::pair<i64, i64>> 
 // own (a constant may be a delete, or two flags set together: no evidence) -
 // but those that others tile, two or more side by side covering all of it: a
 // read, a write of several fields - or, where more lines read it than any of
-// them, one number and what is computed of it, `n / 32` and `n % 32`: it, not
-// them. Those that overlap still are one.
+// them, or it is read and the code writes a number it computes there, one number
+// and what is computed of it, `n / 32` and `n % 32`: it, not them (UniV3Pool's
+// feeProtocol, `feeProtocol0 + (feeProtocol1 << 4)`, returned whole, its halves
+// read apart). Beside two of them, bits a line sets to a number on their own are
+// one more, that nothing reads (the last 24 of Uniswap v4's Slot0, cleared where
+// the fees are set). Those that overlap still are one.
 std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
     struct Part {
         Range r;
         u64 lines = 0;
-        bool read = false;
+        bool read = false, computed = false;
     };
     std::vector<Part> parts;
+    std::vector<Range> unread;  // (what numbers alone are written in)
     for (const RootAccess& a : accs) {
-        if (a.written == Written::Const && !a.read) continue;
         const Range r{a.off.small_val(), a.off.small_val() + a.size.small_val()};
         if (r.end - r.off >= 256 || r.end > 256) continue;
+        if (a.written == Written::Const && !a.read) {
+            unread.push_back(r);
+            continue;
+        }
         auto it = std::find_if(parts.begin(), parts.end(), [&](const Part& p) { return p.r == r; });
         if (it == parts.end()) it = parts.insert(parts.end(), Part{r});
         it->lines += a.weight;
         it->read = it->read || a.read;
+        it->computed = it->computed || a.computed;
     }
     // (the smaller first: what tiles a part is no composite itself, or its
     // own tiles do)
@@ -503,16 +527,31 @@ std::vector<Range> fields_taken(std::span<const RootAccess> accs) {
         // starts there, again)
         i64 at = p.r.off;
         u64 most = 0;
+        usize tiles = 0;
+        std::vector<Range> others;
         while (at < p.r.end) {
             const Part* next = nullptr;
             for (const Part& q : own)
                 if (q.r.off == at && q.r.end <= p.r.end && (!next || q.r.end > next->r.end)) next = &q;
-            if (!next) break;
-            at = next->r.end;
-            most = std::max(most, next->lines);
+            if (next) {
+                ++tiles;
+                at = next->r.end;
+                most = std::max(most, next->lines);
+                continue;
+            }
+            const auto set = std::find_if(unread.begin(), unread.end(), [&](const Range& q) {
+                return q.off == at && q.end > at && q.end <= p.r.end &&
+                       std::none_of(own.begin(), own.end(), [&](const Part& o) { return o.r.off < q.end && q.off < o.r.end; });
+            });
+            if (set == unread.end()) break;
+            others.push_back(*set);
+            at = set->end;
         }
-        if (at == p.r.end && p.r.off != p.r.end) {
-            if (!p.read || p.lines <= most) continue;
+        if (at == p.r.end && p.r.off != p.r.end && (others.empty() || tiles >= 2)) {
+            if (!p.read || (p.lines <= most && !p.computed)) {
+                for (const Range& r : others) own.push_back(Part{r});
+                continue;
+            }
             std::erase_if(own, [&](const Part& q) { return p.r.off <= q.r.off && q.r.end <= p.r.end; });
         }
         own.push_back(p);
@@ -584,8 +623,8 @@ void number_fields(std::vector<Range>& vars, std::span<const Range> values, std:
 // written over them at once, is those fields - and the bits left between
 // them, when constants alone set them (what a value put there, no field
 // shows: the variable stays) -, where each value written over several of
-// them may be cut in them and the whole word is read nowhere (a number whose
-// low byte and the rest are used apart, `x % 256` and `x / 256`, is one);
+// them may be cut in them and, for the whole word, it is read nowhere (a number
+// whose low byte and the rest are used apart, `x % 256` and `x / 256`, is one);
 // and the fields read of bits no variable has. (A bytes' length - its bit 0,
 // the length above it - is one word's.)
 void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
@@ -614,7 +653,7 @@ void fields_read(std::vector<Range>& vars, std::span<const RootAccess> accs) {
                 if (f.off <= off && end <= f.end) within = true;
                 if (off <= f.off && f.end <= end) covered += f.end - f.off;
             }
-            if (!within && (covered != end - off || !a.cut || whole)) cut = false;
+            if (!within && (covered != end - off || !a.cut || (whole && v.off == 0 && v.end == 256))) cut = false;
         }
         if (!cut) {
             res.push_back(v);
