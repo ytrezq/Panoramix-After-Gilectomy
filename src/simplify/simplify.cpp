@@ -724,6 +724,11 @@ private:
         // reads what the lines know: their tests at their heads, the copies
         // still loops a line each)
         if (on(P_LOOPS) && !timed_out()) {
+            // (what the variables are, told again where loops are left: a length
+            // that was a word of memory in the rounds is the call's data now, by
+            // the copy it is in, and the check in front of the loop bounds it)
+            settled_ = false;
+            if (trace.has_flags(F_LOOPCTL)) (void)retell(trace, true);
             const Value forms = kept(trace, [](Value t) { return loops::head_tests(loops::turned_back(loops::equal_variables(t)), true); });
             // (what a loop's test says where it ends: a line there asking it again goes)
             trace = forms != trace && on(P_CONDS) ? kept(forms, cleanup_conds) : forms;
