@@ -1050,8 +1050,8 @@ std::vector<Value> Folder::lighter_guards(std::vector<Value> lines)
 
 namespace {
 
-// (r12, not python's) Zeroes written one line after the other to words next to
-// each other - an object's fields, given their first value -
+// (r12, not python's) What lines one after the other write to words next to
+// each other, a line each. Zeroes - an object's fields, given their first value -
 //
 //     mem[_32] = 0
 //     mem[_32 + 32] = 0
@@ -1061,15 +1061,27 @@ namespace {
 // are one line, `mem[_32 len 1472] = 0`: every line of the run writes zeroes, so
 // their order is nothing and what they write is the bytes they write together,
 // each stretch of these a line where the first of its lines was (c00641's
-// getUserPositions: 45 lines, then 22, then 22). The places are a number apart,
-// and none of them reads memory: one that does may be moved by the line before.
+// getUserPositions: 45 lines, then 22, then 22). A word copied, then the next one
+// to the next place - a struct's fields, from what a call returned, from the
+// calldata, from another struct -
+//
+//     mem[_48 + 288] = mem[_71 + 160]
+//     mem[_48 + 320] = mem[_71 + 192]
+//     ...
+//
+// are the copy of these bytes, `mem[_48 + 288 len 320] = mem[_71 + 160 len 320]
+// # word by word`: from memory each word is read once those before it are written
+// (WORDWISE: that very order), said so unless the two places are a number apart
+// that keeps them so. No place reads memory: one that does may be moved by the
+// line before.
 struct Zeroes {
     Value at;  // where they start
     i64 n;     // how many
 };
+bool place(Value v) noexcept { return !v.has_flags(F_MEM | F_MSIZE); }
 std::optional<Zeroes> zeroes_written(Value l)
 {
-    if (!l.is(Op::SETMEM, 2) || !l[0].is(Op::RANGE, 2) || l[0].has_flags(F_MEM | F_MSIZE) || !l[0][1].is_small())
+    if (!l.is(Op::SETMEM, 2) || !l[0].is(Op::RANGE, 2) || !place(l[0]) || !l[0][1].is_small())
         return std::nullopt;
     const Value v = l[1].is(Op::SIZED, 2) ? l[1][1] : l[1];
     const i64 n = l[0][1].small_val();
@@ -1077,78 +1089,137 @@ std::optional<Zeroes> zeroes_written(Value l)
         return std::nullopt;
     return Zeroes{l[0][0], n};
 }
-
-Value joined_zeroes(Value trace)
+// the lines from i on that write zeroes, a line for each stretch; where the next
+// one is
+usize join_zeroes(Value trace, usize i, const Zeroes& first, std::vector<Value>& out)
 {
-    if (!trace.is_trace())
-        return trace;
-    check_stack();
     struct Part {
         i64 from, to;
         usize line;  // (the first of its lines)
     };
+    std::vector<Part> parts{{0, first.n, i}};
+    usize end = i + 1;
+    for (; end < trace.size(); ++end) {
+        const std::optional<Zeroes> z = zeroes_written(trace[u32(end)]);
+        if (!z)
+            break;
+        const Value d = alg::sub(z->at, first.at);
+        if (!d.is_small() || d.small_val() > (i64(1) << 32) || d.small_val() < -(i64(1) << 32))
+            break;
+        parts.push_back({d.small_val(), d.small_val() + z->n, end});
+    }
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.from < b.from; });
+    std::vector<Part> whole;
+    for (const Part& p : parts) {
+        if (!whole.empty() && p.from <= whole.back().to) {
+            whole.back().to = std::max(whole.back().to, p.to);
+            whole.back().line = std::min(whole.back().line, p.line);
+        } else {
+            whole.push_back(p);
+        }
+    }
+    if (whole.size() == parts.size()) {
+        for (usize k = i; k < end; ++k)
+            out.push_back(trace[u32(k)]);
+        return end;
+    }
+    std::sort(whole.begin(), whole.end(), [](const Part& a, const Part& b) { return a.line < b.line; });
+    for (const Part& p : whole) {
+        const Value n = Value::small(p.to - p.from);
+        out.push_back(mk(Op::SETMEM, mk(Op::RANGE, alg::add(first.at, Value::small(p.from)), n), mk(Op::SIZED, n, Value::small(0))));
+        cx().pcs.inherit(out.back(), trace[u32(p.line)]);
+    }
+    return end;
+}
+
+struct WordCopied {
+    Op source;  // MEM, CALLDATALOAD, RETURNDATA_BYTES
+    Value call; // (RETURNDATA_BYTES' call)
+    Value to, from;
+};
+std::optional<WordCopied> word_copied(Value l)
+{
+    if (!l.is(Op::SETMEM, 2) || !l[0].is(Op::RANGE, 2) || !is_small(l[0][1], 32) || !place(l[0]))
+        return std::nullopt;
+    const Value v = l[1].is(Op::SIZED, 2) && is_small(l[1][0], 32) ? l[1][1] : l[1];
+    if (v.is(Op::MEM, 1) && v[0].is(Op::RANGE, 2) && is_small(v[0][1], 32) && place(v[0]))
+        return WordCopied{Op::MEM, Value(), l[0][0], v[0][0]};
+    if (v.is(Op::CALLDATALOAD, 1) && place(v))
+        return WordCopied{Op::CALLDATALOAD, Value(), l[0][0], v[0]};
+    if (v.is(Op::RETURNDATA_BYTES, 3) && is_small(v[2], 32) && place(v))
+        return WordCopied{Op::RETURNDATA_BYTES, v[0], l[0][0], v[1]};
+    return std::nullopt;
+}
+// the lines from i on that copy a word each, the next one to the next place, one
+// line; where the next one is
+usize join_words(Value trace, usize i, const WordCopied& first, std::vector<Value>& out)
+{
+    usize end = i + 1;
+    for (; end < trace.size(); ++end) {
+        const std::optional<WordCopied> w = word_copied(trace[u32(end)]);
+        const i64 at = 32 * i64(end - i);
+        if (!w || w->source != first.source || w->call != first.call || !is_small(alg::sub(w->to, first.to), at) ||
+            !is_small(alg::sub(w->from, first.from), at))
+            break;
+    }
+    if (end == i + 1) {
+        out.push_back(trace[u32(i)]);
+        return end;
+    }
+    const i64 bytes = 32 * i64(end - i);
+    const Value n = Value::small(bytes);
+    Value v;
+    if (first.source == Op::CALLDATALOAD) {
+        v = mk(Op::CALLDATA_BYTES, first.from, n);
+    } else if (first.source == Op::RETURNDATA_BYTES) {
+        v = mk(Op::RETURNDATA_BYTES, first.call, first.from, n);
+    } else {
+        v = mk(Op::MEM, mk(Op::RANGE, first.from, n));
+        const Value d = alg::sub(first.to, first.from);
+        if (!d.is_small() || (d.small_val() > 0 && d.small_val() < bytes))
+            v = mk(Op::WORDWISE, v, first.to, Value::small(1));
+    }
+    out.push_back(mk(Op::SETMEM, mk(Op::RANGE, first.to, n), v));
+    cx().pcs.inherit(out.back(), trace[u32(i)]);
+    return end;
+}
+
+Value joined_writes(Value trace)
+{
+    if (!trace.is_trace())
+        return trace;
+    check_stack();
     std::vector<Value> out;
     bool changed = false;
     for (usize i = 0; i < trace.size();) {
         poll();
         Value l = trace[u32(i)];
-        const std::optional<Zeroes> first = zeroes_written(l);
-        if (!first) {
-            if (l.is_expr()) {
-                SmallVec<Value, 4> args;
-                bool deeper = false;
-                for (Value a : l.args()) {
-                    args.push_back(joined_zeroes(a));
-                    deeper |= args.back() != a;
-                }
-                if (deeper) {
-                    const Value r = mk_like(l, args.span());
-                    cx().pcs.inherit(r, l);
-                    l = r;
-                    changed = true;
-                }
-            }
-            out.push_back(l);
-            ++i;
+        if (const std::optional<Zeroes> z = zeroes_written(l)) {
+            i = join_zeroes(trace, i, *z, out);
             continue;
         }
-        std::vector<Part> parts{{0, first->n, i}};
-        usize end = i + 1;
-        for (; end < trace.size(); ++end) {
-            const std::optional<Zeroes> z = zeroes_written(trace[u32(end)]);
-            if (!z)
-                break;
-            const Value d = alg::sub(z->at, first->at);
-            if (!d.is_small() || d.small_val() > (i64(1) << 32) || d.small_val() < -(i64(1) << 32))
-                break;
-            parts.push_back({d.small_val(), d.small_val() + z->n, end});
+        if (const std::optional<WordCopied> w = word_copied(l)) {
+            i = join_words(trace, i, *w, out);
+            continue;
         }
-        std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.from < b.from; });
-        std::vector<Part> whole;
-        for (const Part& p : parts) {
-            if (!whole.empty() && p.from <= whole.back().to) {
-                whole.back().to = std::max(whole.back().to, p.to);
-                whole.back().line = std::min(whole.back().line, p.line);
-            } else {
-                whole.push_back(p);
+        if (l.is_expr()) {
+            SmallVec<Value, 4> args;
+            bool deeper = false;
+            for (Value a : l.args()) {
+                args.push_back(joined_writes(a));
+                deeper |= args.back() != a;
+            }
+            if (deeper) {
+                const Value r = mk_like(l, args.span());
+                cx().pcs.inherit(r, l);
+                l = r;
+                changed = true;
             }
         }
-        if (whole.size() == parts.size()) {
-            for (usize k = i; k < end; ++k)
-                out.push_back(trace[u32(k)]);
-        } else {
-            std::sort(whole.begin(), whole.end(), [](const Part& a, const Part& b) { return a.line < b.line; });
-            for (const Part& p : whole) {
-                const Value n = Value::small(p.to - p.from);
-                const Value r = mk(Op::SETMEM, mk(Op::RANGE, alg::add(first->at, Value::small(p.from)), n), mk(Op::SIZED, n, Value::small(0)));
-                cx().pcs.inherit(r, trace[u32(p.line)]);
-                out.push_back(r);
-            }
-            changed = true;
-        }
-        i = end;
+        out.push_back(l);
+        ++i;
     }
-    return changed ? mk_trace(std::span<const Value>(out.data(), out.size())) : trace;
+    return changed || out.size() != trace.size() ? mk_trace(std::span<const Value>(out.data(), out.size())) : trace;
 }
 
 }  // namespace
@@ -1156,7 +1227,7 @@ Value joined_zeroes(Value trace)
 Value fold_trace(Value trace)
 {
     Folder f;
-    return joined_zeroes(f.fold(trace));
+    return joined_writes(f.fold(trace));
 }
 
 }  // namespace pan::output::detail
