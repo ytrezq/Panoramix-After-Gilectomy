@@ -465,20 +465,27 @@ TEST_CASE("r5 memory: a few-iterations copy reads what the lines before its bran
     with.entry_lines = entry;
     u = loops::loops_to_setmems(t, with);
     CHECK_FALSE(has_op(u, Op::WHILE));
-    CHECK_FALSE(has_op(u, Op::WORDS));
+    // (r12: the copy is a line whether its words are known or not; the memory pass
+    // reads them in it, what was written before - with the dispatcher's lines)
+    simplify::SimplifyOptions all;
+    all.entry_lines = entry;
+    const Value v = simplify::simplify_trace(t, all);
+    CHECK_FALSE(has_op(v, Op::WHILE));
+    CHECK_MESSAGE(!has_op(v, Op::MEM), dump_trace(v));
     // (the same runs, the dispatcher's lines first)
     FunctionInfo fn;
     fn.entry.entry_lines = entry;
     exec::Program prog;
     exec::Machine m(prog);
-    for (int s = 0; s < 16; ++s) {
-        World w1{u64(s)}, w2{u64(s)};
-        const exec::Outcome a = m.run(w1, fn, t, true), b = m.run(w2, fn, u, true);
-        CHECK(a.status != exec::Status::Bug);
-        CHECK(a.status == b.status);
-        CHECK(a.data == b.data);
-        CHECK(w1.effects == w2.effects);
-    }
+    for (const Value made : {u, v})
+        for (int s = 0; s < 16; ++s) {
+            World w1{u64(s)}, w2{u64(s)};
+            const exec::Outcome a = m.run(w1, fn, t, true), b = m.run(w2, fn, made, true);
+            CHECK(a.status != exec::Status::Bug);
+            CHECK(a.status == b.status);
+            CHECK(a.data == b.data);
+            CHECK(w1.effects == w2.effects);
+        }
 }
 
 TEST_CASE("r5 memory: a variable every iteration sets before it reads it is dead at the loop's CONTINUE") {

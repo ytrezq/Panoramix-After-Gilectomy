@@ -132,7 +132,9 @@ Place place(Value v) {
 
 namespace {
 
-// the variables, the leaves and the reads v is made of, in order: a LIST
+// the variables, the leaves and the reads v is made of - what is made of
+// numbers alone and is none itself with them, the bytes from 0 on that a call
+// returned -, in order: a LIST
 Value parts_of(Value v) {
     Memo<Value, Value>& known = cx().state<PosMemo>().parts;
     if (const Value* l = known.find(v)) return *l;
@@ -146,7 +148,8 @@ Value parts_of(Value v) {
             continue;
         }
         if (!(x.is_expr() || x.is_list()) || !seen.add(x)) continue;
-        if (x.size() == 0 || x.is(Op::MEM) || x.is(Op::CALLDATALOAD) || x.is(Op::STORAGE)) out.push_back(x);
+        const bool numbers = x.is_expr() && std::ranges::all_of(x.args(), [](Value a) { return a.is_int(); });
+        if (numbers || x.is(Op::MEM) || x.is(Op::CALLDATALOAD) || x.is(Op::STORAGE)) out.push_back(x);
         for (Value a : x.args()) todo.push_back(a);
     }
     std::sort(out.begin(), out.end(), [](Value a, Value b) { return a.raw() < b.raw(); });

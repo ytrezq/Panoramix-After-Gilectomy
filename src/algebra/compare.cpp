@@ -310,7 +310,13 @@ private:
     }
     bool proves(Value fact, bool holds, const Cmp& c) {
         auto fc = as_cmp(fact, holds);
-        if (!fc || fc->sign != c.sign) return false;
+        if (!fc) return false;
+        const i64 past = fc->a != c.a && fc->b != c.b && !c.sign && !fc->sign && is_memory(top_) ? past_by(fc->b, c.b) : 0;
+        if (fc->a != c.a && fc->b != c.b && !past) return false;
+        // (r12) of two words below 2^255 - places, lengths - the signed
+        // comparison is the unsigned one: `require offset + 31 <' end`, that the
+        // word read at offset is within what a call returned
+        if (fc->sign != c.sign && (q_.range_bits(fc->a, top_) > 255 || q_.range_bits(fc->b, top_) > 255)) return false;
         auto ranges_le = [&](Value x, Value y, bool strict) {
             Tri t = c.sign ? (strict ? q_.slt(x, y, top_) : q_.sle(x, y, top_))
                            : (strict ? q_.lt(x, y, top_) : q_.le(x, y, top_));
@@ -325,14 +331,18 @@ private:
         const bool need = c.strict && !fc->strict;
         if (fc->a == c.a && (fc->b == c.b ? !need : ranges_le(fc->b, c.b, need))) return true;
         if (fc->b == c.b && fc->a != c.a && ranges_le(c.a, fc->a, need)) return true;
+        // (r12) x < y is x + 1 <= y, and x <= y - 1: neither sum wraps
+        if (fc->strict && !c.strict && (fc->a == c.a || fc->b == c.b) &&
+            (fc->a == c.a ? ranges_le(add(fc->b, Value::small(-1)), c.b, false) : ranges_le(c.a, add(fc->a, Value::small(1)), false)))
+            return true;
         // (r12) b a constant past the fact's, y + k, where y is bounded so
         // that the sum doesn't wrap: a <= x <= y < y + k - the words a
         // pointer checked against the one it was made from (`if p > 2^64 - 1
         // or p < _13: revert`, p = `_13 + floor32(n) + 32`) writes at p + 4
         // (the facts' bounds of y as it is written: alg::range would read it
         // through its variables' floors, the bound of the sum no more its own)
-        if (!c.sign && is_memory(top_))
-            if (const i64 k = past_by(fc->b, c.b)) {
+        if (!c.sign && !fc->sign && is_memory(top_))
+            if (const i64 k = past ? past : past_by(fc->b, c.b)) {
                 const Value y = fc->b;
                 if (RangeQuery(facts_, {&y, 1}).range(y, top_).hi + EvmInt(k) <= word_max() && ranges_le(c.a, fc->a, false)) return true;
             }
@@ -746,14 +756,19 @@ CondBounds cond_bounds(Value cond) {
 
 namespace {
 
-bool has_minmax(Value v, MemoSet<Value>& seen) {
-    check_stack();
+// (remembered: every piece of the known memory is asked at every condition)
+struct MinMaxState final : ModuleState {
+    Memo<Value, bool> has;
+};
+bool has_minmax(Value v, MinMaxState& st) {
     if (!v.is_expr()) return false;
     if (v.is(Op::MIN) || v.is(Op::MAX)) return true;
-    if (!seen.add(v)) return false;
-    for (Value a : v.args())
-        if (has_minmax(a, seen)) return true;
-    return false;
+    if (const bool* r = st.has.find(v)) return *r;
+    check_stack();
+    bool r = false;
+    for (Value a : v.args()) r = r || has_minmax(a, st);
+    st.has.put(v, r);
+    return r;
 }
 
 Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
@@ -776,10 +791,7 @@ Value constrain(Value v, const Facts& f, Memo<Value, Value>& memo) {
 }  // namespace
 
 Value apply_constraint(Value exp, Value cond) {
-    {
-        MemoSet<Value> seen;
-        if (!has_minmax(exp, seen)) return exp;
-    }
+    if (!has_minmax(exp, cx().state<MinMaxState>())) return exp;
     Facts f = Facts().with_cond(cond);
     Memo<Value, Value> memo;
     return guarded([&] { return constrain(exp, f, memo); }, exp);

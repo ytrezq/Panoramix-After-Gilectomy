@@ -286,28 +286,72 @@ private:
     MemCharge* bound_ = nullptr;
 };
 
-// a set: a memo without values
+// a set: a memo without values. (r12) Its first entries in the set itself:
+// most sets are made for one question - the nodes of an expression seen, the
+// names a line reads - and hold a few, for which no memory is taken.
 template <class K>
 class MemoSet {
 public:
     MemoSet() = default;
     explicit MemoSet(MemCharge* c) noexcept : map_(c) {}
+    MemoSet(const MemoSet&) = delete;
+    MemoSet& operator=(const MemoSet&) = delete;
+    MemoSet(MemoSet&& o) noexcept { swap(o); }
+    MemoSet& operator=(MemoSet&& o) noexcept {
+        if (this != &o) {
+            clear();
+            swap(o);
+        }
+        return *this;
+    }
     void bind(MemCharge* c) noexcept { map_.bind(c); }
-    bool add(const K& k) { return map_.add(k); }
-    bool contains(const K& k) const noexcept { return map_.contains(k); }
-    usize size() const noexcept { return map_.size(); }
-    bool empty() const noexcept { return map_.empty(); }
-    usize bytes() const noexcept { return map_.bytes(); }
-    void clear() noexcept { map_.clear(); }
-    void reserve(usize n) { map_.reserve(n); }
-    void swap(MemoSet& o) noexcept { map_.swap(o.map_); }
+    // inserts k: true when it wasn't there
+    bool add(const K& k) {
+        assert(!key_empty(k));
+        if (map_.empty()) {
+            if (here(k)) return false;
+            if (n_ < kHere) {
+                first_[n_++] = k;
+                return true;
+            }
+            // (it throws, past the limit, before it takes one: the set as it was)
+            for (u32 i = 0; i < n_; ++i) map_.add(first_[i]);
+            n_ = 0;
+        }
+        return map_.add(k);
+    }
+    bool contains(const K& k) const noexcept { return map_.empty() ? here(k) : map_.contains(k); }
+    usize size() const noexcept { return n_ + map_.size(); }
+    bool empty() const noexcept { return size() == 0; }
+    usize bytes() const noexcept { return map_.bytes(); }  // what is charged
+    void clear() noexcept {
+        n_ = 0;
+        map_.clear();
+    }
+    void reserve(usize n) {
+        if (n > kHere) map_.reserve(n);
+    }
+    void swap(MemoSet& o) noexcept {
+        std::swap(first_, o.first_);
+        std::swap(n_, o.n_);
+        map_.swap(o.map_);
+    }
     template <class F>
     void each(F&& f) const {
+        for (u32 i = 0; i < n_; ++i) f(std::as_const(first_[i]));
         map_.each([&](const K& k, const Unit&) { f(k); });
     }
 
 private:
     struct Unit {};
+    static constexpr u32 kHere = 12;
+    bool here(const K& k) const noexcept {
+        for (u32 i = 0; i < n_; ++i)
+            if (key_eq(first_[i], k)) return true;
+        return false;
+    }
+    K first_[kHere] = {};
+    u32 n_ = 0;
     Memo<K, Unit> map_;
 };
 
