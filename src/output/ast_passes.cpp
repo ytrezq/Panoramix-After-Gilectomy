@@ -224,6 +224,22 @@ bool may_fail(Value v)
     return fails(v, seen);
 }
 
+usize line_width(Value l, u32 depth, const TraceContext& ctx)
+{
+    const usize indent = 2 + 4 * usize(depth);
+    if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3))
+        return indent + print_exp(l[0], ctx).size() + 12;   // (`require not `)
+    const Value one[1] = {l};
+    const std::string text = print_trace(mk_trace(std::span<const Value>(one, 1)), ctx, u32(indent));
+    usize widest = 0;
+    for (usize at = 0; at < text.size();) {
+        const usize end = std::min(text.find('\n', at), text.size());
+        widest = std::max(widest, end - at);
+        at = end + 1;
+    }
+    return widest;
+}
+
 namespace {
 
 // ---- the calls the text may take for others ----------------------------------------------
@@ -508,10 +524,6 @@ private:
 // that would then print past the long line's width (short_lines).
 enum class Read : u8 { Gas, Word };
 
-// (the printer's long line: lines.cpp cuts a list past it, simplify's naming
-// names what a line repeats past it - kLongLine there)
-constexpr usize kLongLine = 240;
-
 class ReadInline {
 public:
     explicit ReadInline(Read kind, const TraceContext* ctx = nullptr) : kind_(kind), ctx_(ctx) {}
@@ -563,9 +575,6 @@ private:
     // reads in it keeps their variables: the naming works to keep a line
     // under it (kLongLine), a read written out there is a long line more -
     // but one that is long without them.
-    // The width: the line's as the printer writes it at its depth, its
-    // first line (an if: its condition's, with what the test's keyword may
-    // add).
     void short_lines()
     {
         std::unordered_map<u64, std::vector<u64>> by_line;   // the line -> its variables
@@ -589,24 +598,12 @@ private:
 
     usize width(Value l, u32 depth, const std::unordered_map<u64, Value>& reads)
     {
+        const bool own = l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3);  // (its lines aren't its line's)
+        std::vector<Value> args(l.args().begin(), l.args().end());
+        for (usize k = 0; k < (own ? 1 : args.size()); ++k)
+            args[k] = put(args[k], reads);
         const TraceContext none;
-        const TraceContext& ctx = ctx_ ? *ctx_ : none;
-        const usize indent = 2 + 4 * usize(depth);
-        if (l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3))
-            return indent + print_exp(put(l[0], reads), ctx).size() + 12;   // (`require not `)
-        std::vector<Value> args;
-        args.reserve(l.size());
-        for (const Value a : l.args())
-            args.push_back(put(a, reads));
-        const Value one[1] = {mk_like(l, args)};
-        const std::string text = print_trace(mk_trace(std::span<const Value>(one, 1)), ctx, u32(indent));
-        usize widest = 0;
-        for (usize at = 0; at < text.size();) {
-            const usize end = std::min(text.find('\n', at), text.size());
-            widest = std::max(widest, end - at);
-            at = end + 1;
-        }
-        return widest;
+        return line_width(mk_like(l, args), depth, ctx_ ? *ctx_ : none);
     }
 
     static bool is_tmp(Value v) noexcept { return v.is_name(NameKind::TMP); }

@@ -31,6 +31,12 @@ std::optional<u32> result_id(Value v) noexcept;
 std::vector<Value> fresh_tmps(Value trace, usize n);
 // does v have a SAFEMATH (an expression that may fail)
 bool may_fail(Value v);
+// (the printer's long line: lines.cpp cuts a list past it, simplify's naming
+// names what a line repeats past it - kLongLine there)
+constexpr usize kLongLine = 240;
+// the widest of the lines l prints at depth, as the printer writes them (an
+// if: its own line, with what the test's keyword may add)
+usize line_width(Value l, u32 depth, const TraceContext& ctx);
 
 // make_ast's passes (ast_passes.cpp), on cx(), each with its input's effects:
 // the entry's checks and the SETMEMs the body may read, then the body

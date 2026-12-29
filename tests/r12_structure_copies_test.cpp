@@ -99,6 +99,20 @@ TEST_CASE("r12 copies: what a loop needs in its next round") {
     CHECK(copies(joined(loop("(store 256 0 loop1 tmp3) (setvar tmp3 (add 1 tmp3)) (setvar tmp12 tmp3) (setvar tmp12 (add 5 tmp12))"))) == 1);
 }
 
+TEST_CASE("r12 copies: the variables of a loop that is none any more") {
+    Fixture fx;
+    const auto text = [](const std::string& t) { return output::print_trace(joined(t)); };
+    // given a value the code named: that name
+    CHECK(text("{(setvar tmp3 (storage 256 0 1)) (setvar loop7 tmp3) (store 256 0 1 5) (return loop7)}") ==
+          "  _3 = stor[1]\n  stor[1] = 5\n  return _3\n");
+    // ... or a value of its own: a name as the others
+    CHECK(text("{(setvar loop7 (storage 256 0 1)) (store 256 0 1 5) (return loop7)}") ==
+          "  _1 = stor[1]\n  stor[1] = 5\n  return _1\n");
+    // still a loop's: the loop sets it too
+    CHECK(text("{(setvar loop7 (storage 256 0 1)) (while (lt loop7 3) {(store 256 0 loop7 5) (continue loopid1 {(setvar loop7 (add 1 loop7))})} "
+               "loopid1 {(setvar loop7 0)}) (return loop7)}").find("_1") == std::string::npos);
+}
+
 TEST_CASE("r12 copies: random asts run as before") {
     Fixture fx;
     // as the VM makes them: most values in a variable of their own, the arms of

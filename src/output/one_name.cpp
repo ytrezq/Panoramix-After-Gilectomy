@@ -31,7 +31,9 @@
 //
 // Only variables that SETVAR lines and internal calls set (the loops' own are
 // set all at once, by their heads and CONTINUEs), in an ast without the raw
-// jumps of an unfolded trace.
+// jumps of an unfolded trace. A variable of a loop that is none any more - its
+// one trip in its place, or none - is one of these: joined to the value it was
+// given, `_1`, or named as the others (`_12`, not `var20485`).
 #include <algorithm>
 #include <bit>
 #include <span>
@@ -54,16 +56,17 @@ public:
     Value run(Value ast)
     {
         {
-            std::unordered_set<u64> seen;
+            std::unordered_set<u64> seen, seen_loops;
+            loops_of(ast, seen_loops);
             collect(ast, seen);
         }
-        if (copies_.empty() || names_.size() > kMaxNames || gave_up_)
+        if (names_.empty() || names_.size() > kMaxNames || gave_up_)
             return ast;
         words_ = (names_.size() + 63) / 64;
         apart_.assign(names_.size(), Set(words_, 0));
         Set live(words_, 0);
         block(ast, live);
-        if (gave_up_ || !join())
+        if (gave_up_ || !join(ast))
             return ast;
         return lines(ast);
     }
@@ -83,7 +86,8 @@ private:
 
     // ---- the copies ----
 
-    static bool is_tmp(Value v) noexcept { return v.is_name(NameKind::TMP); }
+    // a variable lines set one at a time
+    bool is_plain(Value v) const { return v.is_name(NameKind::TMP) || (v.is_name(NameKind::LOOP) && !looped_.contains(v.raw())); }
     static bool is_if(Value l) noexcept { return l.is(Op::IF, 3) || l.is(Op::MERGED_IF, 3); }
 
     u32 number(Value name)
@@ -95,10 +99,30 @@ private:
     }
     u32 number_of(Value v) const
     {
-        if (!is_tmp(v))
+        if (!v.is_name() || !is_plain(v))
             return kNone;
         const auto it = number_.find(v.raw());
         return it == number_.end() ? kNone : it->second;
+    }
+
+    // the variables the loops set
+    void loops_of(Value list, std::unordered_set<u64>& seen)
+    {
+        check_stack();
+        if (!list.is_list() || !seen.insert(list.raw()).second)
+            return;
+        for (const Value l : list.args()) {
+            const bool loop = l.is(Op::WHILE, 4);
+            if (loop || l.is(Op::CONTINUE, 2) || l.is(Op::GOTO, 2) || l.is(Op::LABEL, 2))
+                if (const Value sets = l[loop ? 3 : 1]; sets.is_list())
+                    for (const Value s : sets.args())
+                        if (s.is(Op::SETVAR, 2))
+                            looped_.insert(s[0].raw());
+            if (loop)
+                loops_of(l[1], seen);
+            for (u32 k = 1; is_if(l) && k <= 2; ++k)
+                loops_of(l[k], seen);
+        }
     }
 
     void collect(Value list, std::unordered_set<u64>& seen)
@@ -112,9 +136,13 @@ private:
                 collect(l[2], seen);
             } else if (l.is(Op::WHILE, 4)) {
                 collect(l[1], seen);
-            } else if (l.is(Op::SETVAR, 2) && is_tmp(l[0]) && is_tmp(l[1]) && l[0] != l[1]) {
-                const u32 to = number(l[0]), from = number(l[1]);
-                copies_.emplace_back(to, from);
+            } else if (l.is(Op::SETVAR, 2) && is_plain(l[0])) {
+                if (l[1].is_name() && is_plain(l[1]) && l[0] != l[1]) {
+                    const u32 to = number(l[0]), from = number(l[1]);
+                    copies_.emplace_back(to, from);
+                } else if (l[0].is_name(NameKind::LOOP)) {
+                    number(l[0]);
+                }
             }
         }
     }
@@ -311,7 +339,7 @@ private:
         return n;
     }
 
-    bool join()
+    bool join(Value ast)
     {
         const usize n = names_.size();
         one_.resize(n);
@@ -331,15 +359,24 @@ private:
                 apart = (apart_[a][w] & of[b][w]) != 0;
             if (apart)
                 continue;
-            // (the name of the first the code set)
-            if (names_[b].name_id() < names_[a].name_id())
+            // (the name of the first the code set, no loop's)
+            const auto later = [&](u32 k) { return std::pair(names_[k].name_kind() == NameKind::LOOP, names_[k].name_id()); };
+            if (later(b) < later(a))
                 std::swap(a, b);
             one_[b] = a;
             add(of[a], of[b]);
             add(apart_[a], apart_[b]);
             any = true;
         }
-        return any;
+        // (a name of a loop's left: one of the others')
+        std::vector<u32> left;
+        for (u32 i = 0; i < n; ++i)
+            if (find(i) == i && names_[i].name_kind() == NameKind::LOOP)
+                left.push_back(i);
+        const std::vector<Value> fresh = left.empty() ? std::vector<Value>{} : detail::fresh_tmps(ast, left.size());
+        for (usize k = 0; k < left.size(); ++k)
+            names_[left[k]] = fresh[k];
+        return any || !left.empty();
     }
 
     // ---- the lines with them ----
@@ -421,7 +458,8 @@ private:
         return r;
     }
 
-    std::vector<Value> names_;  // the variables of the copies
+    std::unordered_set<u64> looped_;  // the variables the loops set
+    std::vector<Value> names_;  // the variables of the copies, and those of loops that are none
     std::unordered_map<u64, u32> number_;
     std::vector<std::pair<u32, u32>> copies_;  // (set, read), as the text has them
     usize words_ = 0;

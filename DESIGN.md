@@ -2386,7 +2386,24 @@ the two that is live there: the line that sets one leaves the other dead, or
 equal. What is live is the least set, from the last line up, a loop's head
 walked until it holds what its CONTINUEs need. The copy goes, and an arm that
 only held it (`if c: x = b`, or `if not c:`). The loops' own variables, set all
-at once by their heads and CONTINUEs, keep their names.
+at once by their heads and CONTINUEs, keep their names; those of a loop that is
+none any more - its one trip in its place - are variables like the others.
+
+**A condition in one line** (round 12; `output/one_read.cpp`, `one_read`, the last
+rewrite). `require(a || owner == msg.sender)` is computed part by part, each part
+leaving its truth value for the next test: the folder's `_5 = _4 or owner == caller`,
+then `if not _5:`. A variable each read of which comes right after a line that sets
+it to a truth value, one read for one such line - counted over the whole ast -, goes:
+the reading line - a test, a check, another truth value named, a value stored or
+returned - has the whole condition, `if not (_4 or owner == caller):`, evaluated where
+it was named but for lines that name other truth values, which change nothing it
+reads. What may fail (a SafeMath call) moves past no line and stays the first thing
+evaluated, not a side a run may skip; a line that would print past the long line's
+width keeps the name. A test is then written with the fewest `not`s, the sides of
+its `and`s and `or`s turned (`not (not a or not b)`: `a and b`). Any value a variable
+is given for the `return` right after it alone is returned so, `return _7 / 10000` -
+the result each arm of a function leaves where they met -, but a word of memory,
+whose name says that it is one.
 
 ### SafeMath (lot 8, `src/analysis/safemath.hpp`)
 

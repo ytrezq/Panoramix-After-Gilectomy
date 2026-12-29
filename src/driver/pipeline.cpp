@@ -1193,6 +1193,12 @@ void Run::contract_phase()
                     if (!fn.trace.nil()) fn.trace = output::one_name(fn.trace);
                 } catch (const Error&) {
                 }
+                // ... and a truth value named for the next line alone, in it
+                try {
+                    const output::TraceContext ctx{&fn, s_.options.db, false, r.storage.get(), r.safemath.get()};
+                    if (!fn.trace.nil()) fn.trace = output::one_read(fn.trace, ctx);
+                } catch (const Error&) {
+                }
                 // (the report whether or not it was done: a pass that failed
                 // leaves the text what it read before)
                 if (!ast.nil() && output::results_reported())

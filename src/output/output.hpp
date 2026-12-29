@@ -190,8 +190,13 @@ std::vector<Misread> misread_results(Value ast);
 // two values (one_name.cpp: the interference of a register allocator): the copy
 // gone, and the arm that only held it - `x = a; if c: x = b` as the source has
 // it, not `if c: y = b else: y = x`. Equivalent; the ast itself when there's
-// none. The last rewrite, after name_results.
+// none. After name_results.
 Value one_name(Value ast);
+// (r12) a truth value a variable holds for one read, of the line after it, in
+// that line (one_read.cpp): `require a or b`, not `_5 = a or b` then `require
+// _5` - where it prints within the long line's width. Equivalent; the last
+// rewrite. (ctx: the printer's)
+Value one_read(Value ast, const TraceContext& ctx);
 // PANORAMIX_RESULTS=1, a developer's report on stderr: what name_results
 // named in a function (`named`), what it left (`misread`), or that the
 // function ran out of its limits before that was known (`unchecked`)
