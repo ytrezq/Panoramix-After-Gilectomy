@@ -2,8 +2,9 @@
 // blocks its nodes run - each from a pc, with the code addresses its stack
 // holds (the words that are a JUMPDEST's pc: all a node's jd keeps of its
 // stack) - and the blocks each one goes on to. Nothing else of the words is
-// known: a jump to one ends the flow there (the VM may know more: its nodes
-// there are none of the flow's). The VM reads it to schedule its
+// known: a jump to one ends the flow there, until the VM, which may know more
+// - an address it reads from memory, one chosen by arithmetic - gets past it
+// and tells it (learn). The VM reads it to schedule its
 // exploration (Vm::mark_waiting): where the paths may go, never what they
 // compute - the trace is the same whatever the order.
 #pragma once
@@ -13,11 +14,17 @@
 #include <vector>
 
 #include "core/base.hpp"
+#include "core/smallvec.hpp"
 #include "core/value.hpp"
 #include "evm/decoder.hpp"
 #include "vm/vm.hpp"
 
 namespace pan::vm {
+
+// an instruction the text prints a line for: what it does to the state, the
+// calls, the logs (what goes to memory or stays on the stack prints within
+// the lines that read it)
+bool prints_line(u8 op) noexcept;
 
 class Flow {
 public:
@@ -31,6 +38,13 @@ public:
 
     bool ok() const noexcept { return ok_; }
     u32 size() const noexcept { return u32(states_.size()); }
+    // The block at pc with stack, where the VM's path went on from the state
+    // `from` (kNone: not known) by a jump the flow didn't follow; false: it had
+    // it, or can't take it. After a number of them, relink() makes the flow
+    // whole with what they go on to: the states' numbers stay, the rest of
+    // what was read of it doesn't. Past its caps then: none (ok() false).
+    bool learn(u32 from, u32 pc, Value stack);
+    void relink(std::span<const InternalEntry> internal);
     // the state of a node at pc with stack, kNone when the flow hasn't it
     u32 state(u32 pc, Value stack) const;
     // two blocks or more go on to s by edges that aren't a loop's way back
@@ -48,6 +62,21 @@ public:
     // follows s is short (a shared tail that returns, reverts...)
     static constexpr u32 kSmallTail = 64;
     bool small_tail(u32 s);
+    // the lines what follows s prints, its own block included, each of its
+    // paths apart - what a copy of it costs where nothing joins them: its
+    // writes of the storage, its calls and logs, the test or the end a block
+    // ends with, a loop's way back (prints_line; the writes of memory and the
+    // values print within those); more than kMostLines, or not known (a jump
+    // it doesn't follow): kMostLines + 1
+    static constexpr u32 kMostLines = 250;
+    u32 tail_lines(u32 s) const noexcept { return states_[s].tail; }
+    // ... and each of its paths fails: a revert, an invalid instruction
+    bool only_fails(u32 s) const noexcept { return states_[s].tail_fails; }
+    // the lines s's own block prints
+    u32 lines(u32 s) const noexcept { return states_[s].lines; }
+    // some path from s reads the return data (its size, a copy of it) before
+    // another call is made: that of the last call before s
+    bool reads_return(u32 s) const noexcept { return states_[s].reads_return; }
 
 private:
     struct State {
@@ -57,14 +86,25 @@ private:
         u32 succ[2] = {kNone, kNone};
         u8 nsucc = 0;
         u8 back = 0;            // bit k: succ[k] is a loop's way back
+        bool fails = false;     // no block after it: the run fails there
+        bool open = false;      // it ends with a jump to a word not known: more may follow it
+        u16 lines = 0;          // the lines its block prints
+        u8 tail = 0;            // tail_lines, only_fails
+        bool tail_fails = false;
+        bool reads_return = false;
+        bool reads_first = false;   // its block reads the return data before a call
+        bool calls = false;         // its block makes a call
     };
     // a state's key while it is made: pc, length, the (position, pc) pairs
     u32 intern(u32 pc, u32 len, std::span<const u32> pairs);
     u32 find(u32 pc, u32 len, std::span<const u32> pairs, u64 h) const;
     static u64 hash(u32 pc, u32 len, std::span<const u32> pairs) noexcept;
     void grow();
+    u32 of_node(u32 pc, Value stack, SmallVec<u32, 32>& pairs) const;
+    void link(std::span<const InternalEntry> internal);
     bool expand(u32 id, std::span<const InternalEntry> internal);
     void order();
+    void returns();
 
     const CodeMap& map_;
     std::pmr::memory_resource* res_;

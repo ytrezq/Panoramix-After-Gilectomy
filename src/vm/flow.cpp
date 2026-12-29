@@ -76,7 +76,24 @@ struct Run {
     u32 size;
     bool failed = false;
     u64 insns = 0;
+    u32 lines = 0;
+    bool reads_return = false;  // the return data read before any call of the block
+    bool calls = false;
 };
+
+bool makes_call(u8 op) noexcept {
+    switch (Op(op)) {
+        case Op::CALL:
+        case Op::CALLCODE:
+        case Op::DELEGATECALL:
+        case Op::STATICCALL:
+        case Op::CREATE:
+        case Op::CREATE2:
+            return true;
+        default:
+            return false;
+    }
+}
 
 void step(const Insn& in, void* data) {
     Run& r = *static_cast<Run*>(data);
@@ -109,6 +126,9 @@ void step(const Insn& in, void* data) {
             break;
         }
         case InsnClass::Plain: {
+            r.lines += prints_line(op);
+            r.calls |= makes_call(op);
+            r.reads_return |= !r.calls && (Op(op) == Op::RETURNDATASIZE || Op(op) == Op::RETURNDATACOPY);
             const u32 in_n = kStackIn[op], out_n = kStackOut[op];
             if (st.size() < in_n) {
                 r.failed = true;
@@ -139,6 +159,21 @@ void step(const Insn& in, void* data) {
 
 }  // namespace
 
+bool prints_line(u8 op) noexcept {
+    switch (Op(op)) {
+        case Op::SSTORE:
+        case Op::TSTORE:
+        case Op::LOG0:
+        case Op::LOG1:
+        case Op::LOG2:
+        case Op::LOG3:
+        case Op::LOG4:
+            return true;
+        default:
+            return makes_call(op);
+    }
+}
+
 Flow::Flow(const CodeMap& map, std::span<const InternalEntry> internal, u32 start, Value stack,
            std::pmr::memory_resource* res)
     : map_(map),
@@ -156,14 +191,13 @@ Flow::Flow(const CodeMap& map, std::span<const InternalEntry> internal, u32 star
       body_(res) {
     table_.assign(1024, 0);
     SmallVec<u32, 32> pairs;
-    for (u32 i = 0; i < stack.size(); ++i) {
-        const Value v = stack[i];
-        if (v.is_small() && v.small_val() >= 0 && map_.is_jumpdest(u64(v.small_val()))) {
-            pairs.push_back(i);
-            pairs.push_back(u32(v.small_val()));
-        }
-    }
+    of_node(start, stack, pairs);
     intern(start, stack.size(), pairs.span());
+    link(internal);
+}
+
+// what the states not looked at yet go on to, then what is read of the whole
+void Flow::link(std::span<const InternalEntry> internal) {
     while (ok_ && !todo_.empty()) {
         poll();
         const u32 id = todo_.back();
@@ -171,7 +205,46 @@ Flow::Flow(const CodeMap& map, std::span<const InternalEntry> internal, u32 star
         if (!expand(id, internal)) ok_ = false;
     }
     if (ok_) order();
+    if (ok_) returns();
 }
+
+// the code addresses of a node's stack, and its state (kNone: it has none)
+u32 Flow::of_node(u32 pc, Value stack, SmallVec<u32, 32>& pairs) const {
+    for (u32 i = 0; i < stack.size(); ++i) {
+        const Value v = stack[i];
+        if (v.is_small() && v.small_val() >= 0 && map_.is_jumpdest(u64(v.small_val()))) {
+            pairs.push_back(i);
+            pairs.push_back(u32(v.small_val()));
+        }
+    }
+    return find(pc, stack.size(), pairs.span(), hash(pc, stack.size(), pairs.span()));
+}
+
+bool Flow::learn(u32 from, u32 pc, Value stack) {
+    if (!ok_) return false;
+    SmallVec<u32, 32> pairs;
+    if (of_node(pc, stack, pairs) != kNone) return false;
+    const u32 id = intern(pc, stack.size(), pairs.span());
+    if (id == kNone) return false;
+    if (from == kNone) return true;
+    if (states_[from].nsucc == 2) {
+        // (two already: a state of no block between, for the second and it)
+        const u32 fork = intern(kNone, u32(states_.size()), {});
+        if (fork == kNone) return false;
+        State& f = states_[fork];
+        f.succ[0] = states_[from].succ[1];
+        f.succ[1] = id;
+        f.nsucc = 2;
+        states_[from].succ[1] = fork;
+        return true;
+    }
+    State& s = states_[from];
+    s.succ[s.nsucc++] = id;
+    s.fails = false;
+    return true;
+}
+
+void Flow::relink(std::span<const InternalEntry> internal) { link(internal); }
 
 u64 Flow::hash(u32 pc, u32 len, std::span<const u32> pairs) noexcept {
     u64 h = (u64(pc) << 32 | len) * 0x9e3779b97f4a7c15ull;
@@ -234,14 +307,7 @@ u32 Flow::intern(u32 pc, u32 len, std::span<const u32> pairs) {
 u32 Flow::state(u32 pc, Value stack) const {
     if (!ok_) return kNone;
     SmallVec<u32, 32> pairs;
-    for (u32 i = 0; i < stack.size(); ++i) {
-        const Value v = stack[i];
-        if (v.is_small() && v.small_val() >= 0 && map_.is_jumpdest(u64(v.small_val()))) {
-            pairs.push_back(i);
-            pairs.push_back(u32(v.small_val()));
-        }
-    }
-    return find(pc, stack.size(), pairs.span(), hash(pc, stack.size(), pairs.span()));
+    return of_node(pc, stack, pairs);
 }
 
 // The blocks state id goes on to: false past the caps
@@ -272,6 +338,8 @@ bool Flow::expand(u32 id, std::span<const InternalEntry> internal) {
         if (st.size() <= e.nargs) break;
         const Word ret = st[st.size() - e.nargs - 1];
         if (!is_dest(ret)) break;
+        states_[id].lines = 1;  // (an INTERNAL line)
+        states_[id].calls = true;
         st.resize(st.size() - e.nargs - 1);
         for (u32 i = 0; i < e.nresults; ++i) st.push_back(unknown());
         if (st.size() > kMaxStack) return true;
@@ -283,12 +351,21 @@ bool Flow::expand(u32 id, std::span<const InternalEntry> internal) {
     const BlockEnd end = exec_block_ref(map_.code, s0.pc, step, &r);
     insns_ += r.insns;
     if (insns_ > kMaxInsns) return false;
+    // (a test, a halt: a line; a jump, a block split by a JUMPDEST: none)
+    const bool ends_line = r.failed || !(end.kind == BlockEndKind::Jump || end.kind == BlockEndKind::Split);
+    states_[id].lines = u16(std::min<u32>(r.lines + ends_line, 0xffff));
+    states_[id].reads_first = r.reads_return;
+    states_[id].calls = r.calls;
+    states_[id].fails = r.failed || end.kind == BlockEndKind::Unknown ||
+                        (end.kind == BlockEndKind::Halt && (Op(end.op) == Op::REVERT || Op(end.op) == Op::INVALID));
     if (r.failed) return true;  // the stack under- or overflows: the path halts
     switch (end.kind) {
         case BlockEndKind::Jump: {
             if (st.empty()) return true;
             const Word t = st.back();
             st.pop_back();
+            states_[id].open = !t.known;
+            states_[id].fails = t.known && !is_dest(t);
             if (is_dest(t)) go(u32(t.v));
             return ok_;
         }
@@ -297,6 +374,7 @@ bool Flow::expand(u32 id, std::span<const InternalEntry> internal) {
             const Word t = st.back();
             st.pop_back();
             st.pop_back();
+            states_[id].open = !t.known;
             if (end.next < size) go(end.next);
             if (is_dest(t)) go(u32(t.v));
             return ok_;
@@ -309,8 +387,9 @@ bool Flow::expand(u32 id, std::span<const InternalEntry> internal) {
     }
 }
 
-// A depth first walk from the entry: the edges to a state on its stack are
-// a loop's way back; the others, reversed, are what ancestors() walks.
+// A depth first walk from the entry (then from the states learned that no
+// other goes on to): the edges to a state on its stack are a loop's way back;
+// the others, reversed, are what ancestors() walks.
 void Flow::order() {
     const u32 n = u32(states_.size());
     std::pmr::vector<u8> color(n, 0, res_);  // 0 new, 1 on the stack, 2 done
@@ -319,13 +398,42 @@ void Flow::order() {
         u32 k;  // the next successor
     };
     std::pmr::vector<Frame> stack(res_);
-    stack.push_back({0, 0});
-    color[0] = 1;
-    while (!stack.empty()) {
+    for (State& s : states_) s.back = 0;
+    std::pmr::vector<u32> depth(n, 0, res_), outer(n, kNone, res_);
+    std::pmr::vector<u8> ends_failing(n, 0, res_);
+    for (u32 root = 0;;) {
         poll();
+        if (stack.empty()) {
+            while (root < n && color[root]) ++root;
+            if (root == n) break;
+            stack.push_back({root, 0});
+            color[root] = 1;
+        }
         Frame& f = stack.back();
         State& s = states_[f.id];
         if (f.k == s.nsucc) {
+            // (what follows it: its successors' known - the heads of the
+            // loops it goes back to aside, a continue. It only fails when
+            // they do, and none goes back to a loop's head before it: `out`,
+            // the outermost of those, all on the stack - one left already is
+            // the head of a loop it gets into past its start)
+            u32 lines = s.open ? kMostLines + 1 : s.lines, out = kNone;
+            bool fails = !s.open && (s.nsucc > 0 || s.fails);
+            for (u32 k = 0; k < s.nsucc; ++k) {
+                const u32 c = s.succ[k];
+                const bool back = s.back >> k & 1;
+                lines += back ? 1 : states_[c].tail;
+                if (!back) fails &= ends_failing[c] != 0;
+                const u32 h = back ? c : outer[c];
+                if (h == kNone) continue;
+                if (color[h] != 1) fails = false;
+                else if (out == kNone || depth[h] < depth[out]) out = h;
+            }
+            if (out == f.id) out = kNone;  // (its own loop)
+            s.tail = u8(std::min(lines, kMostLines + 1));
+            s.tail_fails = fails && out == kNone;
+            ends_failing[f.id] = fails;
+            outer[f.id] = out;
             color[f.id] = 2;
             stack.pop_back();
             continue;
@@ -336,6 +444,7 @@ void Flow::order() {
             s.back |= u8(1u << k);
         } else if (color[c] == 0) {
             color[c] = 1;
+            depth[c] = u32(stack.size());
             stack.push_back({c, 0});
         }
     }
@@ -353,9 +462,42 @@ void Flow::order() {
             if (!(s.back >> k & 1)) preds_[fill[s.succ[k]]++] = i;
     }
     words_ = (n + 63) / 64;
+    bits_.clear();
+    full_ = false;
     anc_.assign(n, 0);
     tail_.assign(n, 0);
     body_.assign(n, 0);
+}
+
+// reads_return: a block's, or - where it makes no call - one it goes on to's,
+// by any edge: the least of the sets that hold so
+void Flow::returns() {
+    std::pmr::vector<u32> todo(res_);
+    const u32 n = u32(states_.size());
+    // (the edges reversed, the loops' ways back too)
+    std::pmr::vector<u32> off(n + 1, 0, res_), from(res_);
+    for (const State& s : states_)
+        for (u32 k = 0; k < s.nsucc; ++k) ++off[s.succ[k] + 1];
+    for (u32 i = 0; i < n; ++i) off[i + 1] += off[i];
+    from.assign(off[n], 0);
+    std::pmr::vector<u32> fill(off.begin(), off.end() - 1, res_);
+    for (u32 i = 0; i < n; ++i) {
+        const State& s = states_[i];
+        for (u32 k = 0; k < s.nsucc; ++k) from[fill[s.succ[k]]++] = i;
+        states_[i].reads_return = s.reads_first;
+        if (s.reads_first) todo.push_back(i);
+    }
+    while (!todo.empty()) {
+        poll();
+        const u32 x = todo.back();
+        todo.pop_back();
+        for (u32 i = off[x]; i < off[x + 1]; ++i) {
+            State& p = states_[from[i]];
+            if (p.reads_return || p.calls) continue;
+            p.reads_return = true;
+            todo.push_back(from[i]);
+        }
+    }
 }
 
 u64* Flow::bitset() {
@@ -408,6 +550,7 @@ bool Flow::small_tail(u32 s) {
         poll();
         const State& x = states_[todo.back()];
         todo.pop_back();
+        small = !x.open;
         for (u32 k = 0; k < x.nsucc && small; ++k) {
             const u32 c = x.succ[k];
             if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;

@@ -307,9 +307,10 @@ TEST_CASE("r5 joins: a path that ends soon past the join stays where it is") {
     Fixture fx;
     // an inlined function's early returns of an error code (9, 8) and its
     // last one (0), to the caller's test of the code: the errors end at once
-    // (sstore(1, code), stop), the last goes on for 70 blocks. Merged, the
+    // (`return code`, a line), the last goes on for 70 blocks. Merged, the
     // code would be a variable and the test one more IF around all of it;
-    // left as they are, each error path ends in its branch
+    // left as they are, each error path ends in its branch (a path that
+    // prints more than a line past the join is merged: r12_structure_joins)
     Asm a;
     a.push(0).op(CALLDATALOAD).jumpi("E1");
     a.push(32).op(CALLDATALOAD).jumpi("E2");
@@ -317,12 +318,13 @@ TEST_CASE("r5 joins: a path that ends soon past the join stays where it is") {
     a.label("E1").push(9).jump("R");
     a.label("E2").push(8).jump("R");
     a.label("R").op(DUP1).op(ISZERO).jumpi("OK");
-    a.push(1).op(SSTORE).op(STOP);
+    a.push(0).op(0x52).push(32).push(0).op(0xf3);  // mem[0] = code, return it
     a.label("OK").chain("c", 70).push(7).push(7).op(SSTORE).op(STOP);
     Code c(a);
     auto r = run_at(c, 0, true);
     INFO(dump_trace(r.trace));
     CHECK(r.complete);
     CHECK(count_op(r.trace, Op::SETVAR) == 0);
-    CHECK(count_op(r.trace, Op::STORE) == 3);
+    CHECK(count_op(r.trace, Op::RETURN) == 2);
+    CHECK(count_op(r.trace, Op::STORE) == 1);
 }

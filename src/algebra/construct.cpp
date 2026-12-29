@@ -489,6 +489,60 @@ Value add_impl(std::span<const Value> args) {
 // mask() with concrete fields, canonicalized
 Value mask_concrete(i64 s, i64 o, i64 h, Value x, int depth);
 
+// The sum x as 2^p times a sum (mod 2^256), p the most, at most `most`, that
+// each of its terms has by the form it has - a number, a number times a
+// product, a field moved up, that times a number -: that sum, p; p 0 where one
+// of them isn't a multiple of 2 that way.
+Value halved(Value x, u32 most, u32& p) {
+    struct Term {
+        Value k;      // its number (NIL: 1)
+        Value field;  // MASK_SHL(size, off, shl, y) with zeroes below it (NIL: none)
+        u32 zeroes = 0, above = 0;  // k's, the field's
+    };
+    SmallVec<Term, 8> terms;
+    p = most;
+    for (Value t : x.args()) {
+        Term r;
+        Value f = t;
+        if (t.is_int()) {
+            r.k = t;
+            f = Value();
+        } else if (t.is(Op::MUL) && t.size() >= 2 && t[0].is_int()) {
+            r.k = t[0];
+            f = t.size() == 2 ? t[1] : Value();
+        }
+        if (!r.k.nil()) r.zeroes = low_zero_bits(r.k);
+        if (!f.nil() && f.is(Op::MASK_SHL, 4) && f[0].is_small() && f[1].is_small() && f[2].is_small() && f[1].small_val() >= 0 &&
+            f[2].small_val() > 0 && !may_be_wide(f[3])) {
+            r.field = f;
+            r.above = u32(std::min<i64>(f[1].small_val() + f[2].small_val(), 256));
+        }
+        p = std::min(p, r.zeroes + r.above);
+        if (!p) return x;
+        terms.push_back(r);
+    }
+    SmallVec<Value, 8> sum;
+    for (u32 i = 0; i < x.size(); ++i) {
+        const Value t = x[i];
+        const Term& r = terms[i];
+        const u32 of_k = std::min(p, r.zeroes), down = p - of_k;
+        const Value k = r.k.nil() ? Value() : (EvmInt(signed_int(r.k)) >> of_k).value();
+        if (t.is_int()) {
+            sum.push_back(k);
+            continue;
+        }
+        const Value f = r.field;
+        SmallVec<Value, 8> factors;
+        if (!k.nil()) factors.push_back(k);
+        if (down)
+            factors.push_back(mask(f[0].small_val(), f[1].small_val(), f[2].small_val() - i64(down), f[3]));
+        else
+            for (u32 j = r.k.nil() ? 0 : 1; j < (r.k.nil() ? 1 : t.size()); ++j) factors.push_back(r.k.nil() ? t : t[j]);
+        sum.push_back(factors.size() == 1 ? factors[0] : mul(factors.span()));
+    }
+    return add(sum.span());
+}
+
 // the field [lo, hi) of x as it lands after shl
 Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
     const i64 hi = o + s;
@@ -517,6 +571,12 @@ Value mask_rules(i64 s, i64 o, i64 h, Value x, int depth) {
 
     switch (x.op()) {
         case Op::ADD: {
+            // 2^p times a sum, the field above its p zeroes: the sum's own
+            // field, p bits lower (`2^224 * a - 2^224 * b` >> 224: the 32 low
+            // bits of a - b)
+            u32 p = 0;
+            if (o > 0)
+                if (const Value y = halved(x, u32(o), p); p) return mask_concrete(s, o - i64(p), h + i64(p), y, depth + 1);
             // the terms with no bit below the field's top don't change it
             SmallVec<Value, 8> keep;
             bool dropped = false;

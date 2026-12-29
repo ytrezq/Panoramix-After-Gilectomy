@@ -21,8 +21,11 @@ ensdom122_TestRRUtils testLabelCount most:3 ^while\b
 gnosis130_MockContract reset most:1 ^while True:$
 gnosis130_MockContract reset has ^if s != sha3\('0xff'\):$
 openze496_TimelockController executeBatch most:1 ^while True:$
-openze496_TimelockController executeBatch has ^if SafeMath\.inc\(\w\) >= targets\.length:$
-repo_cETH liquidateBorrow most:1 ^while True:$
-repo_cETH liquidateBorrow has ^if s \+ 1 < mem\[_\d+\]:$
-repo_cETH repayBorrowBehalf most:1 ^while True:$
-repo_cETH repayBorrowBehalf has ^if s \+ 1 < mem\[_\d+\]:$
+# (round 12, 67: the arms before it joined, its test is the head's again: `for (i = 0; i < targets.length; ++i)`)
+openze496_TimelockController executeBatch has ^while \w+ < targets\.length:$
+# (round 12, 67 and 61: the arms before the copy of the error's name joined, the place it goes to
+# known: no loop, the text itself in the revert)
+repo_cETH liquidateBorrow lacks ^while\b
+repo_cETH liquidateBorrow has ^'liquidateBorrow failed \(',$
+repo_cETH repayBorrowBehalf lacks ^while\b
+repo_cETH repayBorrowBehalf has ^'repayBorrowBehalf failed \(',$
