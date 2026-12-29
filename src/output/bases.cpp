@@ -370,6 +370,7 @@ private:
             Lin sum;
             Value at;
             bool whole;
+            bool words = false;  // (as many words as something says)
         };
         std::vector<First> firsts;
         std::optional<MemoryObjects> objects;
@@ -388,7 +389,7 @@ private:
                 if (whole != (a.len == 0 || a.len >= 32))
                     continue;
                 poll();
-                First f{lin_of(a.at), a.at, whole};
+                First f{lin_of(a.at), a.at, whole, a.words && a.len == 0};
                 if (f.sum.terms.empty() || !still(f.sum) || !others(f.sum, a.at))
                     continue;
                 const auto it = std::ranges::find_if(firsts, [&](const First& x) { return x.sum.terms == f.sum.terms; });
@@ -403,9 +404,13 @@ private:
                     firsts.push_back(std::move(f));
                 else if (f.sum.c < it->sum.c)
                     *it = std::move(f);
+                else if (f.sum.c == it->sum.c)
+                    it->words = it->words || f.words;
             }
-        // the words by an index tested against a count, where none before them
-        // is accessed: an array starts a word before
+        // the words by an index tested against a count - from where on, or from
+        // where as many as something says are set or read together, the index a
+        // few more or one less (`x[i + 1]`, `x[i - 1]`) -, where none before
+        // them is accessed: an array starts a word before
         std::vector<First> counted;
         for (const Address& a : addresses_) {
             if (a.len < 1 || a.len > 32)
@@ -417,8 +422,8 @@ private:
                 continue;
             f.at = alg::sub(a.at, alg::mul(Value::small(32), i->first));
             f.sum.terms.erase(i);
-            const i64 low = 64 - a.len;  // (to its word, and the one before)
-            if (f.sum.terms.empty() || f.sum.c < EvmInt(low) || !still(f.sum) || !others(f.sum, a.at))
+            const i64 low = 32 - a.len;  // (to its word)
+            if (f.sum.terms.empty() || !still(f.sum) || !others(f.sum, a.at))
                 continue;
             f.sum.c -= EvmInt(low);
             f.at = alg::add(f.at, Value::small(-low));
@@ -430,9 +435,20 @@ private:
         }
         for (First& f : counted) {
             const auto it = std::ranges::find_if(firsts, [&](const First& x) { return x.sum.terms == f.sum.terms; });
+            if (it != firsts.end()) {
+                const EvmInt on = f.sum.c - it->sum.c;
+                if (it->words && on >= EvmInt(-32) && on <= EvmInt(64) && pymod(on, EvmInt(32)).is_zero())
+                    f = *it;
+                else if (on.sign() > 0)
+                    continue;
+            }
+            f.sum.c -= EvmInt(32);
+            f.at = alg::add(f.at, Value::small(-32));
+            if (f.sum.c.sign() < 0)
+                continue;
             if (it == firsts.end())
                 firsts.push_back(std::move(f));
-            else if (f.sum.c < it->sum.c)  // (no object starts at its first element)
+            else  // (no object starts at its first element)
                 *it = std::move(f);
         }
         for (const First& f : firsts)

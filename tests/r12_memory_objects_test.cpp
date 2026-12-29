@@ -138,6 +138,12 @@ TEST_CASE("r12 memory objects: an array's elements and its length")
     CHECK(has(text, "_5[idx] = idx + 7\n"));
     // (the bytes of several elements stay the range they are)
     CHECK(has(text, "return _5[1], _5[0 len 2]\n"));
+    // (a loop from 0 on that reads the length first: no element before the first)
+    const auto whole = printed("{" + objects + "(while (lt loop0 (mem (range tmp5 32))) {(tstore loop0 (mem (range (add 32 tmp5 (mul 32 loop0)) 32))) "
+                               "(tstore (add 10 loop0) (mem (range (add tmp5 (mul 32 loop0)) 32))) " + next + "(stop)}");
+    INFO(whole);
+    CHECK(has(whole, "transient[idx] = _5[idx]\n"));
+    CHECK(has(whole, "transient[idx + 10] = mem[_5 + 32 * idx]\n"));
 }
 
 TEST_CASE("r12 memory objects: the first bytes of an array's word - a bytes4")
@@ -398,6 +404,12 @@ TEST_CASE("r12 memory objects: an array at a constant place")
     CHECK(has(past, "transient[9] = mem[192]\n"));
     CHECK(has(past, "mem[32 * _8 + 160] = 32\n"));
     CHECK(has(past, "mem[32 * _8 + 192] = _8\n"));
+    // (from the last one down, the one before the index)
+    const auto down = printed("{(setvar tmp8 (add 1 (mask_shl 1 0 0 (calldataload 0)))) (setmem (range 128 32) tmp8) (setmem (range 160 (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) "
+                              "(while loop0 {(tstore loop0 (mem (range (add 128 (mul 32 loop0)) 32))) (continue loopid1 [(setvar loop0 (add -1 loop0))])} loopid1 [(setvar loop0 tmp8)]) "
+                              "(return (data (mem (range 128 32))))}");
+    INFO(down);
+    CHECK(has(down, "transient[idx] = mem128[idx - 1]\n"));
     // (a variable of the storage has that name: memory as memory)
     const pan::Value same = pan::V("{(setmem (range 128 32) 3) (while (lt loop0 (mem (range 128 32))) {"
                                    "(tstore loop0 (mem (range (add 160 (mul 32 loop0)) 32))) " + next + "(stop)}");
@@ -431,6 +443,11 @@ TEST_CASE("r12 memory objects: an array whose length no line shows")
     INFO(text);
     CHECK(has(text, "mem128[0 len _8] = call.data[32 len 32 * _8]\n"));
     CHECK(has(text, "transient[idx] = mem128[idx]\n"));
+    // (an index one more: the words set together say where the first one is)
+    const auto more = printed("{" + n + set + "(while (lt (add 1 loop0) tmp8) {(tstore loop0 (mem (range (add 192 (mul 32 loop0)) 32))) " + next + "(stop)}");
+    INFO(more);
+    CHECK(has(more, "mem128[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(more, "transient[idx] = mem128[idx + 1]\n"));
     // ... or its words by the index alone: a range of them stays memory, and the
     // next element is the same array's
     const auto index = printed("{" + n + "(while (lt loop0 tmp8) {(setmem (range (add 160 (mul 32 loop0)) 32) loop0) " + next +
@@ -907,6 +924,15 @@ TEST_CASE("r12 memory objects: the values written out again are named as they pr
         CHECK(compare(before, then).verdict == Verdict::same);
         CHECK(compare(before, read).verdict == Verdict::same);
     }
+    // an array zeroed, as many bytes as other lines say again: its range has
+    // their number, the zeroes none of their own (`_5[0 len _8] = Bytes(_3, 0)`)
+    const std::string n = "(mask_shl 2 0 0 (add 7 (calldataload 32) (mul (calldataload 64) (calldataload 96)))) ", wide = "(mul 32 " + n + ")";
+    const pan::Value zeroed = pan::V("{(setvar tmp5 128) (setmem (range tmp5 32) " + n + ") (setmem (range (add 32 tmp5) " + wide + ") (sized " + wide + " 0)) "
+                                     "(tstore 1 (add 5 " + wide + ")) (tstore 2 (add 9 " + wide + ")) (tstore 3 (add 11 " + wide + ")) (return (data (mem (range 128 160))))}");
+    const std::string zeroes = text_of(pan::output::name_repeats(zeroed, ctx));
+    INFO(zeroes);
+    CHECK(has(zeroes, "] = 0\n"));
+    CHECK(zeroes.find("Bytes(") == std::string::npos);
 }
 
 TEST_CASE("r12 memory objects: words together that are no array's stay memory")
@@ -1404,6 +1430,12 @@ TEST_CASE("r12 memory objects: a place no line accesses, a word before an array'
     CHECK(has(named, "[0 len _8] = call.data[32 len 32 * _8]\n"));
     CHECK(has(named, "[idx]\n"));
     CHECK(named.find("mem[") == std::string::npos);
+    const auto more = with_names("{" + n + "(setmem (range (add 192 " + base + ") (mul 32 tmp8)) (calldata_bytes 32 (mul 32 tmp8))) "
+                                 "(while (lt (add 1 loop0) tmp8) {(tstore loop0 (mem (range (add 224 " + base + " (mul 32 loop0)) 32))) " + next + "(stop)}");
+    INFO(more);
+    CHECK(has(more, " + 160\n"));
+    CHECK(has(more, "[0 len _8] = call.data[32 len 32 * _8]\n"));
+    CHECK(has(more, "[idx + 1]\n"));
     // (a range of the words and an index: two accesses, one of them alone gets none)
     const auto once = with_names("{" + n + "(while (lt loop0 tmp8) {(tstore loop0 (mem (range (add 192 " + base + " (mul 32 loop0)) 32))) " + next + "(stop)}");
     INFO(once);

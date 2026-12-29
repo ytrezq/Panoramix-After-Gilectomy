@@ -111,7 +111,7 @@ c00913 unknownd68f9cf3 lacks 'v'
 # The empty bytes of an encoding (`Array(len=0, data='')`), or an array of one, in a buffer copied into
 # another: the copy - the data of a call, of a create - has the same words, the buffer's write is gone.
 c00765 unknowneb2856e9 lacks Array\(len=0
-c00765 unknowneb2856e9 has ^args this\.address, Array\(len=cd\[_param1 \+ 4\], data=call\.data\[_param1 \+ 36 len _\d+\]\)
+c00765 unknowneb2856e9 has ^args this\.address, Array\(len=cd\[_param1 \+ 4\], data=call\.data\[_param1 \+ 36 len (?:_\d+|32 \* cd\[_param1 \+ 4\])\]\)
 c00968 unknown74beea82 lacks ''
 c00968 unknownc87325f1 lacks ''
 c00971 unknown36ba0355 lacks ''

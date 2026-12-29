@@ -1045,6 +1045,11 @@ private:
                 each_part(v[1], part);
             return;
         }
+        if (wide_as_said(v)) {
+            count(v[0], false, c);
+            count(v[1][1], false, c);
+            return;
+        }
         const bool glued = v.is_expr() && together(v);
         if (v.is_expr() && !at_bytes) {
             if (!place)
@@ -1073,6 +1078,12 @@ private:
                 count_slot(v[k], c);
             else if (!block_at(v, k) && (v.is_list() || (word_operand(v, k) && !difference(v, k))))
                 count(place_operand(v, k) ? v[k][1] : v[k], v.is_expr() && bytes_at(v, k), c, v.is_expr() && offset(v, k));
+    }
+    // a write of memory of as many bytes as its range says, `mem[_5 len 32 * n] =
+    // 0`: how many is said there, once
+    static bool wide_as_said(Value v) noexcept
+    {
+        return v.is(Op::SETMEM, 2) && v[0].is(Op::RANGE, 2) && v[1].is(Op::SIZED, 2) && v[1][0] == v[0][1];
     }
     // The number of a storage slot, `stor[(owner << 96) + 32 * n + 64]`: what says
     // which region of the storage it is in is read in its place, wherever it is
@@ -1466,6 +1477,14 @@ private:
             objects_.insert(r.raw());
             if (bytes)
                 bytes_.insert(r.raw());
+            return r;
+        }
+        if (wide_as_said(v)) {
+            const Value range = read(v[0], false, env, memo), set = read(v[1][1], false, env, memo);
+            if (range == v[0] && set == v[1][1])
+                return v;
+            const Value args[] = {range, mk(Op::SIZED, range[1], set)}, r = mk_like(v, args);
+            cx().pcs.inherit(r, v);
             return r;
         }
         SmallVec<Value, 8> ops;

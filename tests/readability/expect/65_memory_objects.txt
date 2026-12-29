@@ -20,19 +20,14 @@ c01057 unknown40c714ce has ^_\d+ = _\d+\[idx\]$
 c01057 unknown40c714ce has ^mem\[32 \* idx \+ [a-z] \+ 164\] = address\(_\d+\[idx\]\)$
 c01057 unknown40c714ce has ^stor1 = sha3\(_\d+\[all\]\)$
 
-# olympus' ConvertibleDepositFacility.previewConvert: `for (i < positionIds_.length)`, and of the
-# position each getPosition(positionIds_[i]) answered: owner, expiry, remainingDeposit, operator.
+# olympus' ConvertibleDepositFacility.previewConvert: of the position each getPosition(positionIds_[i])
+# answered: owner, expiry, remainingDeposit, operator. (Its two arrays are the call's data by now.)
 #     if (position.owner != depositor_) revert ...; if (block.timestamp >= position.expiry) revert ...
 #     if (amount_ > position.remainingDeposit) revert ...; if (position.operator != address(this)) ...
-c00418 unknownd0139eba has ^_\d+ = mem128\[idx\]$
-c00418 unknownd0139eba has ^_\d+ = _\d+\[idx\]$
 c00418 unknownd0139eba has ^if address\(_\d+\.field_256\) != caller:$
 c00418 unknownd0139eba has ^if block\.timestamp >= uint48\(_\d+\.field_1536\):$
 c00418 unknownd0139eba has ^if _\d+ > _\d+\.field_1024:$
 c00418 unknownd0139eba has ^if address\(_\d+\.field_0\) != this\.address:$
-# ... the two arrays decoded, their words set together: `x[0 len n] = ` the n words from the first
-c00418 unknownd0139eba has ^mem128\[0 len cd\[_param1 \+ 4\]\] = call\.data\[_param1 \+ 36 len _\d+\]$
-c00418 unknownd0139eba has ^_\d+\[0 len cd\[_param2 \+ 4\]\] = call\.data\[_param2 \+ 36 len _\d+\]$
 
 # lido's Accounting._pullAndSplitFeeRewards: transfers[i] = SplitTransfer(recipient, shares) in
 # getFeeSplitTransfers, then `for (i < transfers.length) { shares = transfers[i].shares; ...`
@@ -56,13 +51,25 @@ c00016 internal_0x1356 has ^_\d+ = _\d+\[cd\[.*\] >> 248\]$
 c00016 internal_0x1356 has ^s = _param1\.field_0\.field_256$
 c00016 internal_0x1356 lacks address\(address\(
 
-# uniswap's Router02, `address[] memory path`: (address input, address output) = (path[i], path[i + 1]).
-# The memory was a call's data once - its selector stays the memory it is written to.
-# The array is decoded in one line; the pairs' two elements are read by the loop's index.
+# uniswap's Router02, UniswapV2Library.getAmountsIn: `amounts = new uint[](path.length); amounts[amounts.length - 1]
+# = amountOut; for (uint i = path.length - 1; i > 0; i--) { ... getReserves(factory, path[i - 1], path[i]);
+# amounts[i - 1] = getAmountIn(amounts[i], reserveIn, reserveOut); }`. The array decoded, and the one made, their
+# words set together: `x[0 len n]`, the n words from the first on.
+uniswa211_UniswapV2Router02 getAmountsIn has ^mem128\[0 len path\.length\] = call\.data\[path \+ 36 len 32 \* path\.length\]$
+uniswa211_UniswapV2Router02 getAmountsIn has ^_\d+\[0 len path\.length\] = 0$
+uniswa211_UniswapV2Router02 getAmountsIn has ^_\d+\[path\.length - 1\] = amountOut$
+uniswa211_UniswapV2Router02 getAmountsIn has ^_\d+ = mem128\[idx - 1\]$
+uniswa211_UniswapV2Router02 getAmountsIn has ^_\d+ = _\d+\[idx\]$
+uniswa211_UniswapV2Router02 getAmountsIn has ^_\d+\[idx - 1\] = SafeMath\.add\(
+uniswa211_UniswapV2Router02 getAmountsIn has ^return Array\(len=path\.length, data=_\d+\[0 len path\.length\]\)$
+# getAmountsOut reads path[i + 1] alone from memory, and nothing the array's length there: its write is gone, the
+# words set together say where it starts.
+uniswa211_UniswapV2Router02 getAmountsOut has ^mem128\[0 len path\.length\] = call\.data\[path \+ 36 len 32 \* path\.length\]$
+uniswa211_UniswapV2Router02 getAmountsOut has ^_\d+ = address\(mem128\[idx \+ 1\]\)$
+# _swapSupportingFeeOnTransferTokens(address[] memory path, ...): (input, output) = (path[i], path[i + 1]).
 uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+\[0 len path\.length\] = call\.data\[path \+ 36 len 32 \* path\.length\]$
 uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+ = _\d+\[s\]$
-uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+ = address\(_\d+\[s \+ 1\]\)$
-uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^mem\[_\d+\] = 0x70a08231
+uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferTokens has ^_\d+ = _\d+\[s \+ 1\]$
 
 # A loop's variable is an object of its loop's. The name that is an array's place in one is, in the
 # next, the pointer an encoder moves (it read `t.length = address(ids[idx])`); and a pointer that
@@ -71,9 +78,9 @@ uniswa211_UniswapV2Router02 swapExactTokensForTokensSupportingFeeOnTransferToken
 c01055 migrateUpkeeps has ^mem\[.* len 32 \* _\d+\] = address\[\]\(mem416\[0 len _\d+\]\)  # word by word$
 c01055 migrateUpkeeps has ^mem416\[idx\] = stor5\[_\d+\]$
 c01055 migrateUpkeeps lacks ^[a-z]\.length = (?:address|bool)\(
-c00445 unknowna4eaa817 has ^mem\[_\d+ \+ 32 \* s \+ \d+\] = address\(_\d+\[s\]\)$
+c00445 unknowna4eaa817 has ^[a-z]\[0 len _\d+\] = address\[\]\(_\d+\[0 len _\d+\]\)  # word by word$
 c00138 unknown375e2729 has ^_\d+\[s\] = address\(_\d+\[s - 1\]\)$
-c00138 unknown375e2729 has ^stor109\[_\d+\] = address\(_\d+\[s\]\)$
+c00138 unknown375e2729 has ^_\d+ = _\d+\[s\]$
 c00083 unknownee0e5215 lacks ^[a-z]\.length = address\(
 
 # A struct of nine members, two of them read together (`mem[_31 + 64 len 64]`): what a multicall decodes,
@@ -89,3 +96,8 @@ c00534 unknown971de27d has ^_\d+ = address\(_\d+\.field_0\) != address\(_\d+\.fi
 c01057 unknown40c714ce lacks \.length = 0x
 c01057 unknown40c714ce has ^mem\[_\d+ \+ 64\] = 0x38d52e0f0{56}$
 c00700 migrateUpkeeps has ^mem\[_\d+ \+ 32 \* ids\.length \+ 160\] = ids\.length$
+
+# Bytes: the upkeeps' checkData, each copied into the encoding of the call (c01055); a call's data made in place,
+# `r.calls[r.callIndex++] = abi.encodeCall(market.borrowAtMaturity, (...))`, its selector first (c01057).
+c01055 migrateUpkeeps has ^mem\[[a-z] \+ 32 len _\d+\] = _\d+\.data\[0 len _\d+\]  # word by word$
+c01057 unknown40c714ce has ^_\d+\.data\[0 len 4\] = 0xacb70815$
