@@ -1392,6 +1392,30 @@ TEST_CASE("r12 dead writes: an offset read from the bytes a call returned, their
     CHECK_MESSAGE(writes_at(w, "(range tmp1 32)"), dump_trace(w));
 }
 
+// What a condition says of a word that is made of numbers alone - the first one a
+// call returned - counts for the places made of it, as what it says of a word of
+// the call data does.
+TEST_CASE("r12 dead writes: the bound of a word a call returned is one of a place made of it") {
+    using simplify::Known, simplify::LiveMemory, simplify::LiveRange;
+    Fixture fx;
+    Vars vars(V("(setvar tmp1 (add 160 (mem (range 64 32))))"));
+    for (const std::string word : {"(calldataload 4)", "(returndata_bytes 1 0 32)"}) {
+        const alg::Facts says = alg::Facts{}.with_cond(V("(le " + word + " 1000)")).with_cond(V("(ge (returndatasize 1) 2000)"));
+        const Value w = V("(range (add tmp1 (returndatasize 1)) 32)");
+        LiveRange r;
+        r.start = V("(add tmp1 " + word + ")");
+        r.len = Value::small(32);
+        CHECK_MESSAGE(mem::overlaps(w, mem::make_range(r.start, r.len)) == Tri::None, word);
+        CHECK_MESSAGE(mem::overlaps(w, mem::make_range(r.start, r.len), &says) == Tri::False, word);
+        LiveMemory any, under;
+        any.add(r);
+        CHECK_MESSAGE(any.meets(w, Known{}), word);
+        r.when = says;
+        under.add(r);
+        CHECK_MESSAGE(!under.meets(w, Known{}), word);
+    }
+}
+
 // The same for a write and the ranges live where it is (live.cpp WriteAt): what
 // it leaves of one is what the comparisons of the two say - without facts, with
 // the floors, with the conditions too -, whatever was asked before.
