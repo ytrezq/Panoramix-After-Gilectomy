@@ -29,3 +29,19 @@ c00959 unknown50f32f68 lacks INVALID_BEFORE_STATE
 c00959 unknown6420fb9f lacks INVALID_BEFORE_STATE
 c00959 unknown7300201c lacks INVALID_BEFORE_STATE
 c00959 unknown3b86de19 has ^revert with 'CONFIG_HASH_MISMATCH'$
+
+# ---- what the texts no longer have, and why (main's whole check of packages 1 and 4 together) ----
+#
+# Each was in a branch the code can't take, or in writes that nothing reads: known since the words of memory
+# are the calldata's.
+# UniversalRouter's V2 swaps: `if path.length < 2: revert V2InvalidPath()` past `if 1 >= path.length` (path[1])
+repo_UniversalRouter execute lacks V2InvalidPath
+# OPContractsManagerV2.upgrade: the proxies of a new chain, deployed where the system config is 0 - checked
+# at its start (`if not address(cd[_param1 + 4]): revert with 0x9b506619`)
+c00441 unknown8a847e2e lacks 'AddressManager'
+c00441 unknown8a847e2e lacks 'ProxyAdmin'
+c00441 unknown8a847e2e lacks 'SystemConfig'
+c00441 unknown8a847e2e has ^if not address\(cd\[_param1 \+ 4\]\):$
+# the message of a SafeMath subtraction that can't fail, in a buffer nothing reads
+c00471 unknown1af276a6 lacks 'SafeMath: subtraction overflow'
+c00471 unknown44d3a201 lacks 'SafeMath: subtraction overflow'

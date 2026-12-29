@@ -43,8 +43,8 @@ c00737 unknown2d78c152 has ^args mem\[(_\d+) \+ 384 len (_\d+ - \1|-\1 \+ _\d+) 
 # brackets slice_check2's pattern doesn't enter) - (r9) the bytes after its first four all zero,
 # `not mem[_5 + 260 len 28]`, no slice shifted to the top of a word (simplify/exp.cpp
 # top_bytes_check): the proof's allow line gone, slice_check2 0; the return data's check likewise
-0x013_LibDydxBalance unknownd12a7960 has ^require not mem\[_\d+ \+ 260 len 28\]$
-0x013_LibDydxBalance unknownd12a7960 has ^require not ext_call\.return_data\[4 len 28\]$
+# (r12: the first word is the call's as well)
+0x013_LibDydxBalance unknownd12a7960 least:2 ^require not (mem\[_\d+ \+ 260|ext_call\.return_data\[4) len 28\]$
 0x013_LibDydxBalance unknownd12a7960 most:0 (?<![\w*])-?(?:256|65536|16777216|\d{10,}) \* (mem|ext_call\.return_data)\[[^\[\]]* len \d+\]|(mem|ext_call\.return_data)\[[^\[\]]* len \d+\] << \d+
 # c00785 configureReserveAsCollateral: the reserve's configuration word written field by field at
 # `_10 + ceil32(_4)` (the old text: at `mem[64] + ceil32(_4)`, a nested bracket the pattern doesn't

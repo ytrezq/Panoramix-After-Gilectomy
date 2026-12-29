@@ -21,10 +21,10 @@ aave311_FlashLoanLogic unknowna1fe0e8d has ^call address\(stor\[_param1 \+ 4\]\)
 aave311_FlashLoanLogic unknowna1fe0e8d has \buint40\(stor\[_param1 \+ 3\]\.field_128\)
 # (r6 46: the key's word, hashed and written at 0, now named; r12: the element from the mapping's slot,
 # `stor[_param1][address(_31)].field_384`, where the hash's variable was, `_63 = sha3(address(_31),
-# _param1)`; the key is the argument's array's element, checked and copied by one loop, `_31 = cd[32 * s
-# + _param5 + cd[_param5 + 36] + 36]`)
+# _param1)`; the key is the argument's array's element, checked and copied by one loop, `_41 = cd[32 * idx
+# + _71 + 36]`, `_71 = _param5 + cd[_param5 + 36]`)
 aave311_FlashLoanLogic unknown2e7263ea has \bstor\[_param1\]\[address\(_\d+\)\]\.field_384\b
-aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = cd\[32 \* \w+ \+ _param5 \+ cd\[_param5 \+ 36\] \+ 36\]$
+aave311_FlashLoanLogic unknown2e7263ea has ^_\d+ = cd\[32 \* \w+ \+ (_param5 \+ cd\[_param5 \+ 36\]|_\d+) \+ 36\]$
 aave311_FlashLoanLogic unknown2e7263ea lacks \bstor\d+\[_param
 
 # aave311_BorrowLogic, BridgeLogic, LiquidationLogic, SupplyLogic: the same reserve
